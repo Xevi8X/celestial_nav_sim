@@ -48,12 +48,11 @@ class LostInSpace:
 
     @staticmethod
     def generate_db(min_fov=40, max_fov=60, star_max_magnitude=7) -> Path:
-        package_data = Path(tetra3.__file__).resolve().parent / "data"
-        target = package_data / "hip_main.dat"
+        # tetra3 resolves star_catalog relative to its package root, not data/.
+        target = Path(tetra3.__file__).resolve().parent / "hip_main.dat"
         source = Config.CACHE_DIR / "hip_main.dat"
 
         if not target.exists():
-            package_data.mkdir(parents=True, exist_ok=True)
             copy2(source, target)
 
         db_path = LostInSpace.get_db_path(min_fov, max_fov, star_max_magnitude)

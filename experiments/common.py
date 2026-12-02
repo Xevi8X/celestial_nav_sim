@@ -24,6 +24,7 @@ __all__ = [
     "render_and_solve_body_attitude",
     "rotation_error_deg",
     "seed",
+    "solve_body_attitude",
     "validate_simulation_settings",
 ]
 
@@ -139,6 +140,11 @@ def render_and_solve_body_attitude(
         timestamp,
     )
     image = renderer.render(observer, noise_seed=noise_seed)
+    return solve_body_attitude(navigator, camera_to_body, location, timestamp, image)
+
+
+def solve_body_attitude(navigator, camera_to_body, location, timestamp, image):
+    """Plate-solve one image; the body attitude in NED, or None when unsolved."""
     estimated_observer = navigator.estimate_orientation(
         image,
         timestamp,

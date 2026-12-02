@@ -16,14 +16,14 @@ from sky_render import Camera, Renderer
 
 from .common import (
     Location,
-    body_from_ned,
-    render_and_solve_body_attitude,
     seed,
+    solve_body_attitude,
     validate_simulation_settings,
 )
+from .frames import FrameStore, PlannedFrame, frame_images
 
 
-__all__ = ["Input", "Output", "run"]
+__all__ = ["Input", "Output", "plan", "run"]
 
 
 LOGGER = logging.getLogger(__name__)
@@ -171,10 +171,42 @@ def _inlier_mask(zeniths):
     return inliers
 
 
-def run(input: Input) -> Output:
-    """Estimate positions using only explicitly supplied pipeline models."""
+def _direction_name(azimuth: float) -> str:
+    return _CARDINAL_DIRECTION_NAMES.get(float(azimuth), f"{float(azimuth):g} deg")
+
+
+def plan(input: Input) -> dict[str, tuple[PlannedFrame, ...]]:
+    """Every frame the experiment may use: a fixed block of attempts per direction."""
+
+    exposure_s = input.camera.image_model.exposure_time
+    runs = {}
+    for repetition in range(input.repetitions):
+        for location in input.locations:
+            for block, azimuth in enumerate(_AZIMUTHS_DEG):
+                frames = []
+                for attempt in range(_MAXIMUM_ATTEMPTS_PER_DIRECTION):
+                    sample = block * _MAXIMUM_ATTEMPTS_PER_DIRECTION + attempt
+                    frames.append(PlannedFrame(
+                        location,
+                        location.observation_time + dt.timedelta(seconds=sample * exposure_s),
+                        _ROLL_DEG,
+                        _PITCH_DEG,
+                        float(azimuth),
+                        seed(input.random_seed, "position", repetition, location.name, sample, "render"),
+                    ))
+                name = FrameStore.run_name("position", repetition, location.name, _direction_name(azimuth))
+                runs[name] = tuple(frames)
+    return runs
+
+
+def run(input: Input, frames: FrameStore | None = None) -> Output:
+    """Estimate positions using only explicitly supplied pipeline models.
+
+    Images come from ``frames`` when given, otherwise they are rendered on the fly.
+    """
 
     _validate_input(input)
+    planned = plan(input)
     results = []
     observations = []
 
@@ -185,8 +217,7 @@ def run(input: Input) -> Output:
         fov_range=fov_range,
         pattern_checking_stars=_PATTERN_CHECKING_STARS,
     )
-    renderer = Renderer(input.sky, input.camera)
-    exposure_s = input.camera.image_model.exposure_time
+    renderer = Renderer(input.sky, input.camera) if frames is None else None
 
     for repetition in range(input.repetitions):
         for location in input.locations:
@@ -228,33 +259,25 @@ def run(input: Input) -> Output:
             direction_valid_images = {}
             outliers = 0
 
-            for azimuth in _AZIMUTHS_DEG:
-                direction = _CARDINAL_DIRECTION_NAMES.get(
-                    float(azimuth),
-                    f"{float(azimuth):g} deg",
-                )
+            for block, azimuth in enumerate(_AZIMUTHS_DEG):
+                direction = _direction_name(azimuth)
                 direction_attempts = 0
                 direction_valid = 0
                 direction_zeniths = []
                 direction_positions = []
                 direction_observations = []
                 direction_inliers = np.empty(0, dtype=bool)
-                while (
-                    direction_attempts < _MAXIMUM_ATTEMPTS_PER_DIRECTION
-                    and direction_valid < _SAMPLES_PER_POSE
-                ):
-                    sample = attempted_images
-                    direction_attempt = direction_attempts
+                name = FrameStore.run_name("position", repetition, location.name, direction)
+                images = frame_images(frames, renderer, name, planned[name], input.camera_to_body)
+                for direction_attempt, frame in enumerate(planned[name]):
+                    if direction_valid >= _SAMPLES_PER_POSE:
+                        break
+                    image = next(images)
+                    sample = block * _MAXIMUM_ATTEMPTS_PER_DIRECTION + direction_attempt
                     attempted_images += 1
                     direction_attempts += 1
-                    timestamp = location.observation_time + dt.timedelta(
-                        seconds=sample * exposure_s
-                    )
-                    attitude = body_from_ned(
-                        _ROLL_DEG,
-                        _PITCH_DEG,
-                        azimuth,
-                    )
+                    timestamp = frame.timestamp
+                    attitude = frame.attitude
                     reading = np.mean(
                         [
                             sensor.measure(attitude)
@@ -264,21 +287,12 @@ def run(input: Input) -> Output:
                         ],
                         axis=0,
                     )
-                    estimated_attitude = render_and_solve_body_attitude(
-                        renderer,
+                    estimated_attitude = solve_body_attitude(
                         navigator,
                         input.camera_to_body,
                         location,
                         timestamp,
-                        attitude,
-                        seed(
-                            input.random_seed,
-                            "position",
-                            repetition,
-                            location.name,
-                            sample,
-                            "render",
-                        ),
+                        image,
                     )
                     if estimated_attitude is not None:
                         solved_images += 1
@@ -339,6 +353,7 @@ def run(input: Input) -> Output:
                             len(zeniths) + direction_valid,
                         )
 
+                images.close()
                 retained_indices = np.flatnonzero(
                     direction_inliers
                 )[:_SAMPLES_PER_POSE]

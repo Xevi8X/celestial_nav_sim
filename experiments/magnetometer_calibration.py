@@ -24,14 +24,16 @@ from .common import (
     Location,
     angle_difference_deg,
     body_from_ned,
-    render_and_solve_body_attitude,
     rotation_error_deg,
     seed,
+    solve_body_attitude,
     validate_simulation_settings,
 )
+from .frames import FrameStore, PlannedFrame, frame_images
 
 
-__all__ = ["Input", "Output", "run"]
+__all__ = ["Input", "Output", "plan", "run"]
+
 
 
 LOGGER = logging.getLogger(__name__)
@@ -54,6 +56,7 @@ _MAXIMUM_CONDITION_NUMBER = 100.0
 _CONSECUTIVE_UPDATES = 3
 _REFERENCE_SCALE_UT = 50.0
 _HANDOFF_PROCEDURE = "Complete pattern"
+_PROCEDURES = ((_HANDOFF_PROCEDURE, False), ("One constrained turn", True))
 
 
 @dataclass(frozen=True)
@@ -205,10 +208,45 @@ def _parameter_errors(
     }
 
 
-def run(input: Input) -> Output:
-    """Run both maneuvers and return their fitted models and raw records."""
+def _run_name(repetition, location: Location, procedure: str) -> str:
+    return FrameStore.run_name("magnetometer", repetition, location.name, procedure)
+
+
+def _run_seed(input: Input, repetition, location: Location, procedure: str) -> int:
+    return seed(input.random_seed, "magnetometer", repetition, location.name, procedure)
+
+
+def plan(input: Input) -> dict[str, tuple[PlannedFrame, ...]]:
+    """Every frame of both maneuvers at every location."""
+
+    exposure_s = input.camera.image_model.exposure_time
+    runs = {}
+    for repetition in range(input.repetitions):
+        for location in input.locations:
+            for procedure, constrained in _PROCEDURES:
+                run_seed = _run_seed(input, repetition, location, procedure)
+                runs[_run_name(repetition, location, procedure)] = tuple(
+                    PlannedFrame(
+                        location,
+                        location.observation_time + dt.timedelta(seconds=index * exposure_s),
+                        roll,
+                        pitch,
+                        yaw,
+                        seed(run_seed, index, "render"),
+                    )
+                    for index, (roll, pitch, yaw) in enumerate(_orientations(constrained))
+                )
+    return runs
+
+
+def run(input: Input, frames: FrameStore | None = None) -> Output:
+    """Run both maneuvers and return their fitted models and raw records.
+
+    Images come from ``frames`` when given, otherwise they are rendered on the fly.
+    """
 
     _validate_input(input)
+    planned = plan(input)
     wmm = WMM2025Provider()
     actual = input.true_parameters
     results = []
@@ -218,8 +256,7 @@ def run(input: Input) -> Output:
     fov = input.camera.geometry.fov
     fov_range = (max(1, round(fov) - 2), min(179, round(fov) + 2))
     navigator = Navigator(input.sky, fov_range=fov_range)
-    renderer = Renderer(input.sky, input.camera)
-    exposure_s = input.camera.image_model.exposure_time
+    renderer = Renderer(input.sky, input.camera) if frames is None else None
 
     for repetition in range(input.repetitions):
         for location in input.locations:
@@ -232,11 +269,9 @@ def run(input: Input) -> Output:
             field_ned = field.ned_uT
             fitted = {}
 
-            for procedure, constrained in (
-                (_HANDOFF_PROCEDURE, False),
-                ("One constrained turn", True),
-            ):
-                poses = tuple(_orientations(constrained))
+            for procedure, constrained in _PROCEDURES:
+                name = _run_name(repetition, location, procedure)
+                poses = planned[name]
                 LOGGER.info(
                     "Magnetometer calibration: %s, repetition %d/%d, %s "
                     "(%d samples)",
@@ -246,13 +281,7 @@ def run(input: Input) -> Output:
                     procedure,
                     len(poses),
                 )
-                run_seed = seed(
-                    input.random_seed,
-                    "magnetometer",
-                    repetition,
-                    location.name,
-                    procedure,
-                )
+                run_seed = _run_seed(input, repetition, location, procedure)
                 sensor = Magnetometer(actual, seed=run_seed)
                 calibration = MagnetometerCalibration(
                     constrained=constrained,
@@ -265,21 +294,18 @@ def run(input: Input) -> Output:
 
                 accepted_observations = 0
                 rejected_observations = 0
-                for index, (roll, pitch, yaw) in enumerate(poses):
-                    timestamp = location.observation_time + dt.timedelta(
-                        seconds=index * exposure_s
-                    )
-                    actual_attitude = body_from_ned(roll, pitch, yaw)
+                images = frame_images(frames, renderer, name, poses, input.camera_to_body)
+                for index, (frame, image) in enumerate(zip(poses, images)):
+                    roll, pitch, yaw = frame.roll_deg, frame.pitch_deg, frame.yaw_deg
+                    actual_attitude = frame.attitude
                     reading = sensor.measure(actual_attitude @ field_ned)
 
-                    estimated_attitude = render_and_solve_body_attitude(
-                        renderer,
+                    estimated_attitude = solve_body_attitude(
                         navigator,
                         input.camera_to_body,
                         location,
-                        timestamp,
-                        actual_attitude,
-                        seed(run_seed, index, "render"),
+                        frame.timestamp,
+                        image,
                     )
                     accepted = estimated_attitude is not None
                     if accepted:
@@ -328,6 +354,7 @@ def run(input: Input) -> Output:
                         )
                     if calibration.converged:
                         break
+                images.close()
 
                 LOGGER.info(
                     "Magnetometer calibration %s/%s finished: %s, "

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import datetime as dt
 import logging
 import numpy as np
@@ -20,6 +21,7 @@ LOGGER = logging.getLogger(__name__)
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 _RESULTS_DIRECTORY = _REPOSITORY_ROOT / "results"
 _OUTPUT_CACHE = _RESULTS_DIRECTORY / "experiment_outputs.pkl"
+_FRAMES_DIRECTORY = _REPOSITORY_ROOT / ".frames"
 _RANDOM_SEED = 20260805
 _REPETITIONS = 1
 
@@ -68,14 +70,7 @@ if str(_REPOSITORY_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPOSITORY_ROOT))
 
 
-def _run_experiments() -> dict[str, object]:
-    from common import Config, Sky
-    from experiments import (
-        accelerometer_calibration,
-        magnetometer_calibration,
-        renderer_tuning,
-        static_position,
-    )
+def _scenario() -> dict[str, object]:
     from experiments.common import Location, assembly_rotation
     from imu import AccelerometerParameters, MagnetometerParameters
 
@@ -124,6 +119,46 @@ def _run_experiments() -> dict[str, object]:
         offset=np.asarray((6.0, -4.0, 3.0)),
         noise_stddev=np.asarray((0.03, 0.03, 0.03)),
     )
+    return {
+        "locations": locations,
+        "accelerometer_parameters": accelerometer_parameters,
+        "magnetometer_parameters": magnetometer_parameters,
+    }
+
+
+def _accelerometer_input(camera, sky, scenario):
+    from common import Config
+    from experiments import accelerometer_calibration
+
+    return accelerometer_calibration.Input(
+        camera=camera,
+        sky=sky,
+        camera_to_body=Config.FRD_CAMERA_TO_BODY,
+        true_parameters=scenario["accelerometer_parameters"],
+        locations=scenario["locations"],
+        repetitions=_REPETITIONS,
+        random_seed=_RANDOM_SEED,
+    )
+
+
+def _frame_store(camera, sky):
+    from common import Config
+    from experiments.frames import FrameStore
+
+    return FrameStore(_FRAMES_DIRECTORY, camera, Config.FRD_CAMERA_TO_BODY, sky.magnitude_limit)
+
+
+def _run_experiments() -> dict[str, object]:
+    from common import Config, Sky
+    from experiments import (
+        accelerometer_calibration,
+        magnetometer_calibration,
+        renderer_tuning,
+        static_position,
+    )
+
+    scenario = _scenario()
+    locations = scenario["locations"]
     sky = Sky(magnitude_limit=7)
 
     LOGGER.info("Starting renderer tuning")
@@ -132,43 +167,46 @@ def _run_experiments() -> dict[str, object]:
         sky=sky,
     ))
 
-    LOGGER.info("Starting accelerometer calibration")
-    accelerometer = accelerometer_calibration.run(
-        accelerometer_calibration.Input(
-            camera=renderer.camera,
-            sky=sky,
-            camera_to_body=Config.FRD_CAMERA_TO_BODY,
-            true_parameters=accelerometer_parameters,
-            locations=locations,
-            repetitions=_REPETITIONS,
-            random_seed=_RANDOM_SEED,
-        )
-    )
-
-    LOGGER.info("Starting magnetometer calibration")
-    magnetometer = magnetometer_calibration.run(
-        magnetometer_calibration.Input(
-            camera=renderer.camera,
-            sky=sky,
-            camera_to_body=Config.FRD_CAMERA_TO_BODY,
-            true_parameters=magnetometer_parameters,
-            locations=locations,
-            repetitions=_REPETITIONS,
-            random_seed=_RANDOM_SEED,
-        )
-    )
-
-    LOGGER.info("Starting static-position estimation")
-    position = static_position.run(static_position.Input(
+    accelerometer_input = _accelerometer_input(renderer.camera, sky, scenario)
+    magnetometer_input = magnetometer_calibration.Input(
         camera=renderer.camera,
         sky=sky,
         camera_to_body=Config.FRD_CAMERA_TO_BODY,
-        true_accelerometer_parameters=accelerometer_parameters,
-        accelerometer_models=accelerometer.models,
+        true_parameters=scenario["magnetometer_parameters"],
         locations=locations,
         repetitions=_REPETITIONS,
         random_seed=_RANDOM_SEED,
-    ))
+    )
+    position_input = static_position.Input(
+        camera=renderer.camera,
+        sky=sky,
+        camera_to_body=Config.FRD_CAMERA_TO_BODY,
+        true_accelerometer_parameters=scenario["accelerometer_parameters"],
+        accelerometer_models={},  # filled in after the accelerometer runs; plan() does not use it
+        locations=locations,
+        repetitions=_REPETITIONS,
+        random_seed=_RANDOM_SEED,
+    )
+
+    LOGGER.info("Rendering planned frames")
+    frames = _frame_store(renderer.camera, sky)
+    frames.render({
+        **accelerometer_calibration.plan(accelerometer_input),
+        **magnetometer_calibration.plan(magnetometer_input),
+        **static_position.plan(position_input),
+    })
+
+    LOGGER.info("Starting accelerometer calibration")
+    accelerometer = accelerometer_calibration.run(accelerometer_input, frames)
+
+    LOGGER.info("Starting magnetometer calibration")
+    magnetometer = magnetometer_calibration.run(magnetometer_input, frames)
+
+    LOGGER.info("Starting static-position estimation")
+    position = static_position.run(
+        dataclasses.replace(position_input, accelerometer_models=accelerometer.models),
+        frames,
+    )
 
     return {
         "locations": locations,
@@ -177,6 +215,22 @@ def _run_experiments() -> dict[str, object]:
         "magnetometer": magnetometer,
         "position": position,
     }
+
+
+def _run_convergence(outputs: dict[str, object]):
+    """Separate, on-demand experiment: not part of the article pipeline run."""
+    from common import Sky
+    from experiments import accelerometer_calibration
+
+    sky = Sky(magnitude_limit=7)
+    camera = outputs["renderer"].camera
+    accelerometer_input = _accelerometer_input(camera, sky, _scenario())
+    frames = _frame_store(camera, sky)
+    LOGGER.info("Rendering convergence frames")
+    frames.render(accelerometer_calibration.plan_convergence(accelerometer_input))
+    LOGGER.info("Starting accelerometer convergence")
+    convergence = accelerometer_calibration.run_convergence(accelerometer_input, frames)
+    return dataclasses.replace(outputs["accelerometer"], convergence=convergence)
 
 
 def _write_reports(outputs: dict[str, object]) -> tuple[Path, ...]:
@@ -217,6 +271,12 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="regenerate reports from results/experiment_outputs.pkl",
     )
+    parser.add_argument(
+        "--convergence",
+        action="store_true",
+        help="run only the on-demand accelerometer convergence trace on the "
+        "cached pipeline outputs and add it to them",
+    )
     arguments = parser.parse_args(argv)
 
     logging.basicConfig(
@@ -233,7 +293,12 @@ def main(argv: list[str] | None = None) -> None:
         save_experiment_outputs,
     )
 
-    if arguments.from_cache:
+    if arguments.convergence:
+        outputs = load_experiment_outputs(_OUTPUT_CACHE)
+        outputs["accelerometer"] = _run_convergence(outputs)
+        path = save_experiment_outputs(_OUTPUT_CACHE, outputs)
+        LOGGER.info("Saved experiment outputs with convergence to %s", path)
+    elif arguments.from_cache:
         LOGGER.info("Loading experiment outputs from %s", _OUTPUT_CACHE)
         outputs = load_experiment_outputs(_OUTPUT_CACHE)
     else:

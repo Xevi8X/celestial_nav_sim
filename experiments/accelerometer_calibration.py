@@ -16,16 +16,15 @@ from sky_render import Camera, Renderer
 
 from .common import (
     Location,
-    body_from_camera_observer,
-    body_from_ned,
-    camera_observer_from_body,
     rotation_error_deg,
     seed,
+    solve_body_attitude,
     validate_simulation_settings,
 )
+from .frames import FrameStore, PlannedFrame, frame_images
 
 
-__all__ = ["Input", "Output", "run"]
+__all__ = ["Input", "Output", "plan", "plan_convergence", "run", "run_convergence"]
 
 
 LOGGER = logging.getLogger(__name__)
@@ -142,22 +141,71 @@ def _parameter_errors(
     }
 
 
-def _run_convergence(
-    input: Input,
-    location: Location,
-    navigator: Navigator,
-    renderer: Renderer,
-) -> tuple[Mapping[str, object], ...]:
+def _maneuver_frames(input: Input, location: Location, run_seed: int, center_azimuth_deg: float, count: int):
+    exposure_s = input.camera.image_model.exposure_time
+    frames = []
+    for observation in range(count):
+        time_s = observation * exposure_s
+        roll, elevation, azimuth = _maneuver_pose(time_s, center_azimuth_deg)
+        frames.append(PlannedFrame(
+            location,
+            location.observation_time + dt.timedelta(seconds=time_s),
+            roll,
+            elevation,
+            azimuth,
+            seed(input.random_seed, run_seed, observation, "render"),
+        ))
+    return tuple(frames)
+
+
+def _run_seed(input: Input, repetition, location: Location, azimuth: float) -> int:
+    return seed(input.random_seed, "accelerometer", repetition, location.name, azimuth)
+
+
+def plan(input: Input) -> dict[str, tuple[PlannedFrame, ...]]:
+    """Every frame the calibration runs may use (up to the observation limit)."""
+
+    return {
+        FrameStore.run_name("accelerometer", repetition, location.name, f"{azimuth:g}"): _maneuver_frames(
+            input, location, _run_seed(input, repetition, location, azimuth), azimuth, _MAXIMUM_OBSERVATIONS,
+        )
+        for repetition in range(input.repetitions)
+        for location in input.locations
+        for azimuth in _INITIAL_AZIMUTHS_DEG
+    }
+
+
+def _convergence_location(input: Input) -> Location:
+    location = next((loc for loc in input.locations if loc.name == _CONVERGENCE_LOCATION), None)
+    if location is None:
+        raise ValueError(f"convergence run needs location {_CONVERGENCE_LOCATION}")
+    return location
+
+
+def plan_convergence(input: Input) -> dict[str, tuple[PlannedFrame, ...]]:
+    """Frames of the on-demand convergence trace (not part of the main pipeline)."""
+
+    location = _convergence_location(input)
+    run_seed = _run_seed(input, "convergence", location, _CONVERGENCE_AZIMUTH_DEG)
+    name = FrameStore.run_name("accelerometer", "convergence", location.name, f"{_CONVERGENCE_AZIMUTH_DEG:g}")
+    return {name: _maneuver_frames(input, location, run_seed, _CONVERGENCE_AZIMUTH_DEG, _CONVERGENCE_MAXIMUM_ATTEMPTS)}
+
+
+def _navigator(input: Input) -> Navigator:
+    fov = input.camera.geometry.fov
+    return Navigator(input.sky, fov_range=(max(1, round(fov) - 2), min(179, round(fov) + 2)))
+
+
+def run_convergence(input: Input, frames: FrameStore | None = None) -> tuple[Mapping[str, object], ...]:
     """Run an independent Warsaw/North trace through 500 accepted samples."""
 
+    _validate_input(input)
+    location = _convergence_location(input)
+    navigator = _navigator(input)
+    renderer = Renderer(input.sky, input.camera) if frames is None else None
     actual = input.true_parameters
-    run_seed = seed(
-        input.random_seed,
-        "accelerometer",
-        "convergence",
-        location.name,
-        _CONVERGENCE_AZIMUTH_DEG,
-    )
+    run_seed = _run_seed(input, "convergence", location, _CONVERGENCE_AZIMUTH_DEG)
+    [(name, planned)] = plan_convergence(input).items()
     sensor = Accelerometer(actual, seed=run_seed)
     calibration = AccelerometerCalibration(
         matrix_indicator_limit=_MATRIX_INDICATOR_LIMIT,
@@ -174,43 +222,18 @@ def _run_convergence(
         location.name,
         _CONVERGENCE_ACCEPTED_SAMPLES,
     )
-    for observation in range(_CONVERGENCE_MAXIMUM_ATTEMPTS):
+    images = frame_images(frames, renderer, name, planned, input.camera_to_body)
+    for observation, (frame, image) in enumerate(zip(planned, images)):
         time_s = observation * exposure_s
-        timestamp = location.observation_time + dt.timedelta(seconds=time_s)
-        roll, elevation, azimuth = _maneuver_pose(
-            time_s,
-            _CONVERGENCE_AZIMUTH_DEG,
+        roll, elevation, azimuth = frame.roll_deg, frame.pitch_deg, frame.yaw_deg
+        reading = sensor.measure(frame.attitude)
+        reference_attitude = solve_body_attitude(
+            navigator, input.camera_to_body, location, frame.timestamp, image,
         )
-        actual_attitude = body_from_ned(roll, elevation, azimuth)
-        reading = sensor.measure(actual_attitude)
-        observer = camera_observer_from_body(
-            actual_attitude,
-            input.camera_to_body,
-            location,
-            timestamp,
-        )
-        render_seed = seed(
-            input.random_seed,
-            run_seed,
-            observation,
-            "render",
-        )
-        image = renderer.render(observer, noise_seed=render_seed)
-        estimated_observer = navigator.estimate_orientation(
-            image,
-            timestamp,
-            location.latitude_deg,
-            location.longitude_deg,
-            location.elevation_m,
-        )
-        if estimated_observer.observer_matrix is None:
+        if reference_attitude is None:
             rejected_observations += 1
             continue
 
-        reference_attitude = body_from_camera_observer(
-            estimated_observer,
-            input.camera_to_body,
-        )
         estimate = calibration.update(reference_attitude, reading)
         accepted_observations = calibration.fit.count
         records.append({
@@ -249,6 +272,7 @@ def _run_convergence(
             )
         if accepted_observations == _CONVERGENCE_ACCEPTED_SAMPLES:
             break
+    images.close()
 
     if calibration.fit.count != _CONVERGENCE_ACCEPTED_SAMPLES:
         raise RuntimeError(
@@ -259,8 +283,12 @@ def _run_convergence(
     return tuple(records)
 
 
-def run(input: Input) -> Output:
-    """Run the maneuver and return its fitted models and raw records."""
+def run(input: Input, frames: FrameStore | None = None) -> Output:
+    """Run the maneuver and return its fitted models and raw records.
+
+    Images come from ``frames`` when given, otherwise they are rendered on the fly.
+    The convergence trace is a separate experiment: see run_convergence.
+    """
 
     _validate_input(input)
     actual = input.true_parameters
@@ -268,10 +296,9 @@ def run(input: Input) -> Output:
     updates = []
     models = {}
 
-    fov = input.camera.geometry.fov
-    fov_range = (max(1, round(fov) - 2), min(179, round(fov) + 2))
-    navigator = Navigator(input.sky, fov_range=fov_range)
-    renderer = Renderer(input.sky, input.camera)
+    planned = plan(input)
+    navigator = _navigator(input)
+    renderer = Renderer(input.sky, input.camera) if frames is None else None
 
     for repetition in range(input.repetitions):
         for location in input.locations:
@@ -285,13 +312,7 @@ def run(input: Input) -> Output:
                     input.repetitions,
                     initial_azimuth,
                 )
-                run_seed = seed(
-                    input.random_seed,
-                    "accelerometer",
-                    repetition,
-                    location.name,
-                    initial_azimuth,
-                )
+                run_seed = _run_seed(input, repetition, location, initial_azimuth)
                 sensor = Accelerometer(actual, seed=run_seed)
                 calibration = AccelerometerCalibration(
                     matrix_indicator_limit=_MATRIX_INDICATOR_LIMIT,
@@ -304,55 +325,26 @@ def run(input: Input) -> Output:
                 exposure_s = input.camera.image_model.exposure_time
                 rejected_observations = 0
 
-                for observation in range(_MAXIMUM_OBSERVATIONS):
+                name = FrameStore.run_name("accelerometer", repetition, location.name, f"{initial_azimuth:g}")
+                images = frame_images(frames, renderer, name, planned[name], input.camera_to_body)
+                for observation, (frame, image) in enumerate(zip(planned[name], images)):
                     time_s = observation * exposure_s
-                    timestamp = location.observation_time + dt.timedelta(
-                        seconds=time_s
-                    )
-                    roll, elevation, azimuth = _maneuver_pose(
-                        time_s,
-                        initial_azimuth,
-                    )
-                    actual_attitude = body_from_ned(
-                        roll,
-                        elevation,
-                        azimuth,
-                    )
-                    reading = sensor.measure(actual_attitude)
+                    roll, elevation, azimuth = frame.roll_deg, frame.pitch_deg, frame.yaw_deg
+                    reading = sensor.measure(frame.attitude)
 
-                    observer = camera_observer_from_body(
-                        actual_attitude,
-                        input.camera_to_body,
-                        location,
-                        timestamp,
-                    )
-                    render_seed = seed(
-                        input.random_seed, run_seed, observation, "render"
-                    )
                     tic = dt.datetime.now()
-                    image = renderer.render(observer, noise_seed=render_seed)
-                    render_time = dt.datetime.now() - tic
-                    estimated_observer = navigator.estimate_orientation(
-                        image,
-                        timestamp,
-                        location.latitude_deg,
-                        location.longitude_deg,
-                        location.elevation_m,
+                    reference_attitude = solve_body_attitude(
+                        navigator, input.camera_to_body, location, frame.timestamp, image,
                     )
-                    plate_solving_time = dt.datetime.now() - tic - render_time
                     LOGGER.debug(
-                        "Render %.1f ms; plate solve %.1f ms",
-                        render_time.total_seconds() * 1000.0,
-                        plate_solving_time.total_seconds() * 1000.0,
+                        "Plate solve %.1f ms",
+                        (dt.datetime.now() - tic).total_seconds() * 1000.0,
                     )
 
-                    accepted = estimated_observer.observer_matrix is not None
+                    accepted = reference_attitude is not None
                     elapsed = time_s + exposure_s
 
                     if accepted:
-                        reference_attitude = body_from_camera_observer(
-                            estimated_observer, input.camera_to_body
-                        )
                         estimate = calibration.update(reference_attitude, reading)
                         errors = _parameter_errors(actual, estimate)
                     else:
@@ -431,6 +423,7 @@ def run(input: Input) -> Output:
                             calibration.fit.count,
                         )
                         break
+                images.close()
 
                 initialized = calibration.initialized and estimate is not None
                 errors = _parameter_errors(
@@ -476,17 +469,4 @@ def run(input: Input) -> Output:
                     AccelerometerParameters.average(estimates)
                 )
 
-    convergence_location = next(
-        (
-            location
-            for location in input.locations
-            if location.name == _CONVERGENCE_LOCATION
-        ),
-        None,
-    )
-    convergence = (
-        _run_convergence(input, convergence_location, navigator, renderer)
-        if convergence_location is not None
-        else ()
-    )
-    return Output(models, tuple(results), tuple(updates), convergence)
+    return Output(models, tuple(results), tuple(updates))

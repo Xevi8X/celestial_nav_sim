@@ -36,6 +36,7 @@ class Sky:
         apparent_magnitude: float
 
     def __init__(self, magnitude_limit=7.0):
+        self.magnitude_limit = magnitude_limit
         Path(Config.CACHE_DIR).mkdir(parents=True, exist_ok=True)
         self._loader = Loader(Config.CACHE_DIR)
         self._timescale = self._loader.timescale()

@@ -270,7 +270,7 @@ def run(input: Input) -> Output:
 
     fov = input.camera.geometry.fov
     fov_range = (max(1, round(fov) - 2), min(179, round(fov) + 2))
-    navigator = Navigator(input.sky, fov_range=fov_range, fov_estimate=fov)
+    navigator = Navigator(input.sky, fov_range=fov_range)
     renderer = Renderer(input.sky, input.camera)
 
     for repetition in range(input.repetitions):

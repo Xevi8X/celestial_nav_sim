@@ -184,7 +184,6 @@ def run(input: Input) -> Output:
         input.sky,
         fov_range=fov_range,
         pattern_checking_stars=_PATTERN_CHECKING_STARS,
-        fov_estimate=fov,
     )
     renderer = Renderer(input.sky, input.camera)
     exposure_s = input.camera.image_model.exposure_time

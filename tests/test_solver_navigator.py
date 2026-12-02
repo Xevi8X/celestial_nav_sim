@@ -1,7 +1,7 @@
 import datetime
 import inspect
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import numpy as np
 from PIL import Image
@@ -60,11 +60,15 @@ class LostInSpaceMatchTests(unittest.TestCase):
 
         result = lost_in_space.solve(image)
 
-        tetra3_solver.solve_from_image.assert_called_once_with(
-            image,
-            distortion=(-0.1, 0.1),
+        options = dict(
+            distortion=(-0.5, 0.5),
+            pattern_checking_stars=30,
             return_matches=True,
             return_visual=True,
+        )
+        self.assertEqual(
+            tetra3_solver.solve_from_image.call_args_list,
+            [call(image, **options), call(image, fov_estimate=42.0, **options)],
         )
         self.assertIs(
             result.matched_centroids,
@@ -85,13 +89,46 @@ class LostInSpaceMatchTests(unittest.TestCase):
 
         lost_in_space.solve(image, pattern_checking_stars=12)
 
-        tetra3_solver.solve_from_image.assert_called_once_with(
+        tetra3_solver.solve_from_image.assert_any_call(
             image,
-            distortion=(-0.1, 0.1),
+            distortion=(-0.5, 0.5),
             return_matches=True,
             return_visual=True,
             pattern_checking_stars=12,
         )
+
+    def test_second_solve_uses_first_fov_without_fov_max_error(self):
+        lost_in_space, tetra3_solver = self.make_solver(None)
+        tetra3_solver.solve_from_image.side_effect = [
+            solver_result(FOV=45.4, RA=1.0),
+            solver_result(FOV=45.9, RA=2.0),
+        ]
+
+        result = lost_in_space.solve(Image.new("L", (8, 6)))
+
+        second = tetra3_solver.solve_from_image.call_args_list[1].kwargs
+        self.assertEqual(second["fov_estimate"], 45.4)
+        self.assertNotIn("fov_max_error", second)
+        self.assertEqual((result.ra, result.fov), (2.0, 45.9))
+
+    def test_failed_second_solve_keeps_first_solution(self):
+        lost_in_space, tetra3_solver = self.make_solver(None)
+        tetra3_solver.solve_from_image.side_effect = [
+            solver_result(RA=1.0),
+            {"RA": None, "Dec": None, "Roll": None},
+        ]
+
+        result = lost_in_space.solve(Image.new("L", (8, 6)))
+
+        self.assertEqual(result.ra, 1.0)
+
+    def test_unsolved_image_is_not_solved_twice(self):
+        lost_in_space, tetra3_solver = self.make_solver(
+            {"RA": None, "Dec": None, "Roll": None}
+        )
+
+        self.assertIsNone(lost_in_space.solve(Image.new("L", (8, 6))))
+        tetra3_solver.solve_from_image.assert_called_once()
 
     def test_solve_rejects_invalid_pattern_star_counts(self):
         lost_in_space, tetra3_solver = self.make_solver(solver_result())

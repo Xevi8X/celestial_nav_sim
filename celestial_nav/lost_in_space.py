@@ -74,7 +74,8 @@ class LostInSpace:
         self,
         image: Image.Image,
         distortion=(-0.5, 0.5),
-        pattern_checking_stars = 12,
+        pattern_checking_stars = 30,
+        fov_estimate: Optional[float] = None,
     ) -> Optional[Solution]:
         _validate_pattern_checking_stars(pattern_checking_stars)
         solve_options = {
@@ -83,6 +84,11 @@ class LostInSpace:
             "return_matches": True,
             "return_visual": True,
         }
+        # Without fov_estimate tetra3 computes the attitude with the coarse FOV of its
+        # 4-star pattern measured in pixels, which is biased in wide fields (up to 0.4 deg
+        # at 46 deg FOV). Do not set fov_max_error: tetra3 would then reject its own pattern.
+        if fov_estimate is not None:
+            solve_options["fov_estimate"] = fov_estimate
         res = self._t3.solve_from_image(image, **solve_options)
 
         if (

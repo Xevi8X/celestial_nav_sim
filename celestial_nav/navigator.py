@@ -14,8 +14,10 @@ class Navigator:
         fov_range: tuple[int, int] = (40, 60),
         star_max_magnitude=7,
         pattern_checking_stars: Optional[int] = None,
+        fov_estimate: Optional[float] = None,
     ):
         self.sky = sky
+        self._fov_estimate = fov_estimate
         self._pattern_checking_stars = _validate_pattern_checking_stars(
             pattern_checking_stars
         )
@@ -35,7 +37,10 @@ class Navigator:
         self,
         image: Image.Image,
     ) -> Optional[LostInSpace.Solution]:
-        solve_options = {"distortion": 0.0}
+        solve_options = {
+            "distortion": 0.0,
+            "fov_estimate": getattr(self, "_fov_estimate", None),
+        }
         pattern_checking_stars = getattr(
             self,
             "_pattern_checking_stars",

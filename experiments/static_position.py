@@ -33,7 +33,7 @@ _AZIMUTHS_DEG = (0.0, 90.0, 180.0, 270.0)
 _SAMPLES_PER_POSE = 25
 _MAXIMUM_ATTEMPTS_PER_DIRECTION = 50
 _ACCELEROMETER_READINGS_PER_IMAGE = 20
-_PATTERN_CHECKING_STARS = 12
+_PATTERN_CHECKING_STARS = 30
 _ROLL_DEG = 0.0
 _PITCH_DEG = 60.0
 _OUTLIER_THRESHOLD_DEG = 1.0
@@ -184,6 +184,7 @@ def run(input: Input) -> Output:
         input.sky,
         fov_range=fov_range,
         pattern_checking_stars=_PATTERN_CHECKING_STARS,
+        fov_estimate=fov,
     )
     renderer = Renderer(input.sky, input.camera)
     exposure_s = input.camera.image_model.exposure_time

@@ -66,8 +66,8 @@ _MARKED_IMAGES = [
     Image.open(_REPOSITORY_ROOT / ".data" / "lyra_mark.jpg"),
 ]
 
-if str(_REPOSITORY_ROOT) not in sys.path:
-    sys.path.insert(0, str(_REPOSITORY_ROOT))
+# The root must precede bin/, or this script shadows the experiments package.
+sys.path.insert(0, str(_REPOSITORY_ROOT))
 
 
 def _scenario() -> dict[str, object]:

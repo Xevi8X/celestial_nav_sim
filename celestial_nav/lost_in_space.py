@@ -4,6 +4,7 @@ from PIL import Image
 from pathlib import Path
 from shutil import copy2
 from typing import Any, Optional
+import numpy as np
 import tetra3
 
 from common import Config
@@ -19,6 +20,16 @@ def _validate_pattern_checking_stars(value: object) -> Optional[int]:
     if value < 4:
         raise ValueError("pattern_checking_stars must be at least 4")
     return int(value)
+
+
+_MAX_REFINEMENT_DEG = 1.0
+
+
+def _separation_deg(a, b) -> float:
+    """Angle between the boresights of two tetra3 results."""
+    ra1, dec1, ra2, dec2 = np.radians((a["RA"], a["Dec"], b["RA"], b["Dec"]))
+    cos = np.sin(dec1) * np.sin(dec2) + np.cos(dec1) * np.cos(dec2) * np.cos(ra1 - ra2)
+    return float(np.degrees(np.arccos(np.clip(cos, -1.0, 1.0))))
 
 
 class LostInSpace:
@@ -84,15 +95,14 @@ class LostInSpace:
             "return_visual": True,
         }
         res = self._t3.solve_from_image(image, **solve_options)
-        # The first solve computes the attitude with the coarse FOV of tetra3's 4-star
-        # pattern measured in pixels, biased in wide fields (up to 0.4 deg at 46 deg FOV).
-        # Given fov_estimate, tetra3 measures the pattern in angles and the bias vanishes.
-        # No fov_max_error: tetra3 would then reject its own pattern.
+
         if res and res.get("RA") is not None:
             refined = self._t3.solve_from_image(
                 image, fov_estimate=res["FOV"], **solve_options
             )
-            if refined and refined.get("RA") is not None:
+            # A FOV hint can lock onto a different pattern; keep only a small correction.
+            if (refined and refined.get("RA") is not None
+                    and _separation_deg(res, refined) <= _MAX_REFINEMENT_DEG):
                 res = refined
 
         if (

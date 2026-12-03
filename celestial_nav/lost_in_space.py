@@ -4,6 +4,7 @@ from PIL import Image
 from pathlib import Path
 from shutil import copy2
 from typing import Any, Optional
+import cv2
 import numpy as np
 import tetra3
 
@@ -88,18 +89,38 @@ class LostInSpace:
         pattern_checking_stars = 30,
     ) -> Optional[Solution]:
         _validate_pattern_checking_stars(pattern_checking_stars)
+        return self._two_step(
+            lambda **kw: self._t3.solve_from_image(image, return_visual=True, **kw),
+            distortion, pattern_checking_stars,
+        )
+
+    def solve_centroids(
+        self,
+        centroids: np.ndarray,
+        size: tuple[int, int],
+        distortion=(-0.5, 0.5),
+        pattern_checking_stars = 30,
+    ) -> Optional[Solution]:
+        """Solve from (y, x) centroids sorted by brightness, in an image of size (height, width)."""
+        _validate_pattern_checking_stars(pattern_checking_stars)
+        if len(centroids) < 4:
+            return None
+        return self._two_step(
+            lambda **kw: self._t3.solve_from_centroids(centroids, size, **kw),
+            distortion, pattern_checking_stars,
+        )
+
+    @staticmethod
+    def _two_step(solve, distortion, pattern_checking_stars) -> Optional[Solution]:
         solve_options = {
             "distortion": distortion,
             "pattern_checking_stars": pattern_checking_stars,
             "return_matches": True,
-            "return_visual": True,
         }
-        res = self._t3.solve_from_image(image, **solve_options)
+        res = solve(**solve_options)
 
         if res and res.get("RA") is not None:
-            refined = self._t3.solve_from_image(
-                image, fov_estimate=res["FOV"], **solve_options
-            )
+            refined = solve(fov_estimate=res["FOV"], **solve_options)
             # Solutions over 1 deg apart are different patterns: one of them is a
             # false match, so keep the one with the lower false-match probability.
             if refined and refined.get("RA") is not None and (
@@ -125,9 +146,34 @@ class LostInSpace:
             rmse=res["RMSE"],
             matches=res["Matches"],
             false_positive_prob=res["Prob"],
-            visual=res["visual"],
+            visual=res.get("visual"),
             matched_centroids=res.get("matched_centroids"),
             matched_stars=res.get("matched_stars"),
             matched_catalog_ids=res.get("matched_catID"),
         )
         return solution
+
+
+def star_centroids(pixels: np.ndarray, sigma: float = 4.0, background_px: int = 25,
+                   max_area_px: int = 400) -> np.ndarray:
+    """Brightness-weighted (y, x) star centroids, brightest first (tetra3 convention).
+
+    Local-mean background subtraction, a robust global noise estimate, and OpenCV
+    connected components; one pass instead of tetra3's numpy centroiding.
+    """
+    image = np.asarray(pixels, dtype=np.float32)
+    signal = image - cv2.blur(image, (background_px, background_px))
+    noise = 1.4826 * np.median(np.abs(signal[::4, ::4]))
+    mask = (signal > sigma * max(float(noise), 1e-6)).astype(np.uint8)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    rows, cols = np.nonzero(mask)  # weighted moments over detected pixels only
+    flat = labels[rows, cols]
+    weight = signal[rows, cols]
+    total = np.bincount(flat, weight, count)
+    y = np.bincount(flat, weight * rows, count)
+    x = np.bincount(flat, weight * cols, count)
+    area = stats[:, cv2.CC_STAT_AREA]
+    keep = np.flatnonzero((area >= 2) & (area <= max_area_px) & (total > 0))
+    keep = keep[keep > 0]  # label 0 is the background
+    keep = keep[np.argsort(-total[keep])]
+    return np.column_stack((y[keep] / total[keep], x[keep] / total[keep])) + 0.5  # pixel centre

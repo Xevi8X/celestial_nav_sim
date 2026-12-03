@@ -243,11 +243,9 @@ class NavigatorOrientationTests(unittest.TestCase):
 
         navigator.find_solution(image)
 
-        navigator._lis.solve.assert_called_once_with(
-            image,
-            distortion=0.0,
-            pattern_checking_stars=12,
-        )
+        args, kwargs = navigator._lis.solve_centroids.call_args
+        self.assertEqual(args[1], (3, 4))  # 2x2-binned 6x8 image
+        self.assertEqual(kwargs, dict(distortion=0.0, pattern_checking_stars=12))
 
     def test_find_solution_preserves_default_solver_call_shape(self):
         navigator = Navigator.__new__(Navigator)
@@ -256,10 +254,22 @@ class NavigatorOrientationTests(unittest.TestCase):
 
         navigator.find_solution(image)
 
-        navigator._lis.solve.assert_called_once_with(
-            image,
-            distortion=0.0,
-        )
+        args, kwargs = navigator._lis.solve_centroids.call_args
+        self.assertEqual(args[1], (3, 4))  # 2x2-binned 6x8 image
+        self.assertEqual(kwargs, dict(distortion=0.0))
+
+    def test_star_centroids_are_subpixel_and_brightest_first(self):
+        from celestial_nav.lost_in_space import star_centroids
+        rows, cols = np.indices((120, 160))
+        stars = ((30.3, 40.7, 500.0), (80.6, 120.2, 2000.0), (60.0, 75.5, 1000.0))
+        image = np.random.default_rng(1).normal(100.0, 2.0, rows.shape)
+        for y, x, flux in stars:  # (y, x) of the star centre; pixel centres at index + 0.5
+            image += flux * np.exp(-((rows + 0.5 - y) ** 2 + (cols + 0.5 - x) ** 2) / (2 * 1.2 ** 2))
+
+        centroids = star_centroids(image)
+
+        expected = np.array([[80.6, 120.2], [60.0, 75.5], [30.3, 40.7]])
+        np.testing.assert_allclose(centroids, expected, atol=0.05)
 
     def test_estimate_orientation_solves_image_once(self):
         navigator = self.make_navigator()

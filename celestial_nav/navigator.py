@@ -1,11 +1,12 @@
 import datetime
+import cv2
 import numpy as np
 from dataclasses import dataclass
 from PIL import Image
 from typing import Iterable, Optional, Union
 
 from common import Config, ECEF, Observer, Sky
-from .lost_in_space import LostInSpace, _validate_pattern_checking_stars
+from .lost_in_space import LostInSpace, _validate_pattern_checking_stars, star_centroids
 
 class Navigator:
     def __init__(
@@ -24,13 +25,6 @@ class Navigator:
             db_path = LostInSpace.generate_db(min_fov=fov_range[0], max_fov=fov_range[1], star_max_magnitude=star_max_magnitude)
         self._lis = LostInSpace(db_path)
 
-    @staticmethod
-    def _navigation_image(image: Image.Image) -> Image.Image:
-        if image.mode == "I" or image.mode.startswith("I;16"):
-            data = np.asarray(image, dtype=np.float64) / 257.0
-            return Image.fromarray(np.clip(data, 0, 255).astype(np.uint8))
-        return image.convert("L")
-
     def find_solution(
         self,
         image: Image.Image,
@@ -43,11 +37,18 @@ class Navigator:
         )
         if pattern_checking_stars is not None:
             solve_options["pattern_checking_stars"] = pattern_checking_stars
-        solution = self._lis.solve(
-            self._navigation_image(image),
-            **solve_options,
-        )
-        return solution
+        pixels = self._binned_pixels(image)
+        return self._lis.solve_centroids(star_centroids(pixels), pixels.shape, **solve_options)
+
+    @staticmethod
+    def _binned_pixels(image: Image.Image) -> np.ndarray:
+        """2x2-binned luminance (mean), as delivered by the camera's binned readout."""
+        pixels = np.asarray(image if image.mode == "I;16" or image.mode == "I" else image.convert("L"))
+        if pixels.dtype == np.int32:
+            pixels = pixels.astype(np.float32)
+        height, width = (pixels.shape[0] // 2) * 2, (pixels.shape[1] // 2) * 2
+        binned = cv2.resize(pixels[:height, :width], (width // 2, height // 2), interpolation=cv2.INTER_AREA)
+        return binned.astype(np.float32)
 
     def estimate_orientation(
         self,

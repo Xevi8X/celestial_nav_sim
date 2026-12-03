@@ -24,6 +24,8 @@ def _validate_pattern_checking_stars(value: object) -> Optional[int]:
 
 
 _MAX_REFINEMENT_DEG = 1.0
+_QUICK_PATTERN_STARS = 12
+_MAX_SKIPPED_SPOTS = 2
 
 
 def _separation_deg(a, b) -> float:
@@ -103,12 +105,22 @@ class LostInSpace:
     ) -> Optional[Solution]:
         """Solve from (y, x) centroids sorted by brightness, in an image of size (height, width)."""
         _validate_pattern_checking_stars(pattern_checking_stars)
-        if len(centroids) < 4:
-            return None
-        return self._two_step(
-            lambda **kw: self._t3.solve_from_centroids(centroids, size, **kw),
-            distortion, pattern_checking_stars,
-        )
+        # tetra3 builds patterns from the first stars in the list and matches all of them.
+        # A bright non-catalogue spot (a planet) among the first stalls the search for ~1 s:
+        # shallow searches with the 0-2 brightest spots moved to the end, then the full one.
+        # Deterministic (no time limit), so results do not depend on the CPU.
+        centroids = np.asarray(centroids)
+        attempts = [(skip, min(_QUICK_PATTERN_STARS, pattern_checking_stars)) for skip in range(_MAX_SKIPPED_SPOTS + 1)]
+        attempts.append((0, pattern_checking_stars))
+        for skip, depth in attempts:
+            subset = np.concatenate((centroids[skip:], centroids[:skip]))
+            solution = self._two_step(
+                lambda **kw: self._t3.solve_from_centroids(subset, size, **kw),
+                distortion, depth,
+            )
+            if solution is not None:
+                return solution
+        return None
 
     @staticmethod
     def _two_step(solve, distortion, pattern_checking_stars) -> Optional[Solution]:

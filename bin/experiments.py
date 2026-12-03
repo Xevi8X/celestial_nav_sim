@@ -152,7 +152,7 @@ def _frame_store(camera, sky):
     return FrameStore(_FRAMES_DIRECTORY, camera, Config.FRD_CAMERA_TO_BODY, sky.magnitude_limit)
 
 
-def _run_experiments() -> dict[str, object]:
+def _run_experiments(reused_renderer=None) -> dict[str, object]:
     from common import Config, Sky
     from experiments import (
         accelerometer_calibration,
@@ -173,11 +173,15 @@ def _run_experiments() -> dict[str, object]:
         stage_seconds[name] = now - clock
         clock = now
 
-    LOGGER.info("Starting renderer tuning")
-    renderer = renderer_tuning.run(renderer_tuning.Input(
-        images=_IMAGES,
-        sky=sky,
-    ))
+    if reused_renderer is not None:
+        LOGGER.info("Reusing renderer tuning from %s", _OUTPUT_CACHE)
+        renderer = reused_renderer
+    else:
+        LOGGER.info("Starting renderer tuning")
+        renderer = renderer_tuning.run(renderer_tuning.Input(
+            images=_IMAGES,
+            sky=sky,
+        ))
     stage_done("renderer_tuning")
 
     accelerometer_input = _accelerometer_input(renderer.camera, sky, scenario)
@@ -306,6 +310,11 @@ def main(argv: list[str] | None = None) -> None:
         help="regenerate reports from results/experiment_outputs.pkl",
     )
     parser.add_argument(
+        "--reuse-tuning",
+        action="store_true",
+        help="skip renderer tuning and reuse the tuned camera from results/experiment_outputs.pkl",
+    )
+    parser.add_argument(
         "--convergence",
         action="store_true",
         help="run only the on-demand accelerometer convergence trace on the "
@@ -336,7 +345,8 @@ def main(argv: list[str] | None = None) -> None:
         LOGGER.info("Loading experiment outputs from %s", _OUTPUT_CACHE)
         outputs = load_experiment_outputs(_OUTPUT_CACHE)
     else:
-        outputs = _run_experiments()
+        reused = load_experiment_outputs(_OUTPUT_CACHE)["renderer"] if arguments.reuse_tuning else None
+        outputs = _run_experiments(reused)
         path = save_experiment_outputs(_OUTPUT_CACHE, outputs)
         LOGGER.info("Saved experiment outputs to %s", path)
 

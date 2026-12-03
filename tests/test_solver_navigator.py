@@ -144,6 +144,29 @@ class LostInSpaceMatchTests(unittest.TestCase):
 
         self.assertEqual((result.ra, result.dec), (120.0, -60.0))
 
+    def test_bright_non_catalogue_spot_is_moved_out_of_the_pattern_search(self):
+        lost_in_space, tetra3_solver = self.make_solver(None)
+        planet = [5.0, 5.0]
+        centroids = np.array([planet] + [[10.0 + i, 20.0 + i] for i in range(19)])
+        calls = []
+
+        def solve(subset, _size, **kwargs):
+            calls.append((subset[0].tolist(), kwargs["pattern_checking_stars"]))
+            depth = kwargs["pattern_checking_stars"]
+            if planet in subset[:depth].tolist():
+                return {"RA": None, "Dec": None, "Roll": None}
+            return solver_result()
+
+        tetra3_solver.solve_from_centroids.side_effect = solve
+
+        result = lost_in_space.solve_centroids(centroids, (48, 64), pattern_checking_stars=30)
+
+        self.assertIsNotNone(result)
+        self.assertEqual(calls[0], (planet, 12))  # shallow search with all spots fails
+        self.assertEqual(calls[1][1], 12)  # brightest moved to the end: solved
+        last_subset = tetra3_solver.solve_from_centroids.call_args.args[0]
+        self.assertEqual(last_subset[-1].tolist(), planet)  # still offered for matching
+
     def test_unsolved_image_is_not_solved_twice(self):
         lost_in_space, tetra3_solver = self.make_solver(
             {"RA": None, "Dec": None, "Roll": None}

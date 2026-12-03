@@ -17,29 +17,31 @@ from .reporting import write_records_csv
 
 __all__ = ["draw_sensor_parameters", "report_monte_carlo", "summarize"]
 
-# Normal draws clipped to the ranges stated in the article (accelerometer: misalignment up to
-# 3 deg per axis, scale up to 5 %, bias magnitude up to 0.2 m/s^2) and, for the magnetometer,
-# to about the size of the fixed hard/soft-iron errors used before.
+# Normal draws (sigma = half the limit) clipped to the allowed ranges. Accelerometer:
+# misalignment up to 3 deg per axis, scale up to 5 %, bias magnitude up to 0.2 m/s^2,
+# noise standard deviation up to 0.2 m/s^2 per axis. Magnetometer: soft-iron matrix
+# elements up to 0.1 from identity, hard-iron offset up to 10 uT per axis.
 _ACC_ANGLE_SIGMA_DEG, _ACC_ANGLE_LIMIT_DEG = 1.5, 3.0
 _ACC_SCALE_SIGMA, _ACC_SCALE_LIMIT = 0.025, 0.05
 _ACC_BIAS_SIGMA, _ACC_BIAS_LIMIT = 0.08, 0.2
-_MAG_MATRIX_SIGMA, _MAG_MATRIX_LIMIT = 0.02, 0.04
-_MAG_OFFSET_SIGMA_UT, _MAG_OFFSET_LIMIT_UT = 4.0, 8.0
+_ACC_NOISE_SIGMA, _ACC_NOISE_LIMIT = 0.1, 0.2
+_MAG_MATRIX_SIGMA, _MAG_MATRIX_LIMIT = 0.05, 0.1
+_MAG_OFFSET_SIGMA_UT, _MAG_OFFSET_LIMIT_UT = 5.0, 10.0
 
 
 def _clipped_normal(rng, sigma, limit, size):
     return np.clip(rng.normal(0.0, sigma, size), -limit, limit)
 
 
-def draw_sensor_parameters(rng: np.random.Generator, accelerometer_noise, magnetometer_noise):
-    """True accelerometer and magnetometer errors of one repetition."""
+def draw_sensor_parameters(rng: np.random.Generator, magnetometer_noise):
+    """True accelerometer and magnetometer errors of one repetition (magnetometer noise is fixed)."""
     bias = _clipped_normal(rng, _ACC_BIAS_SIGMA, _ACC_BIAS_LIMIT, 3)
     bias *= min(1.0, _ACC_BIAS_LIMIT / max(np.linalg.norm(bias), 1e-12))
     accelerometer = AccelerometerParameters(
         assembly_matrix=assembly_rotation(_clipped_normal(rng, _ACC_ANGLE_SIGMA_DEG, _ACC_ANGLE_LIMIT_DEG, 3)),
         axis_scale=1.0 + _clipped_normal(rng, _ACC_SCALE_SIGMA, _ACC_SCALE_LIMIT, 3),
         bias=bias,
-        noise_stddev=accelerometer_noise,
+        noise_stddev=np.abs(_clipped_normal(rng, _ACC_NOISE_SIGMA, _ACC_NOISE_LIMIT, 3)),
     )
     magnetometer = MagnetometerParameters(
         transformation_matrix=np.eye(3) + _clipped_normal(rng, _MAG_MATRIX_SIGMA, _MAG_MATRIX_LIMIT, (3, 3)),

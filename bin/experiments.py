@@ -283,7 +283,6 @@ def _monte_carlo_season(args) -> tuple[int, dict[str, object]]:
                       for location in scenario["locations"])
     draws = [
         draw_sensor_parameters(np.random.default_rng(seed(_RANDOM_SEED, "monte-carlo", month, repetition)),
-                               scenario["accelerometer_parameters"].noise_stddev,
                                scenario["magnetometer_parameters"].noise_stddev)
         for repetition in range(repetitions)
     ]

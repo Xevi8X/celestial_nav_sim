@@ -11,4 +11,4 @@ __pycache__/
 article/
 results/
 .frames/
-tests/
+tests/results_reference*/

@@ -1492,8 +1492,6 @@ class Calibrator:
             core_count = residual.size
             tail_probability = tail_count / (tail_count + core_count)
 
-            tail_count = 0
-
             if tail_count:
                 tail_sigma = float(np.percentile(
                     np.abs(tail_residual),

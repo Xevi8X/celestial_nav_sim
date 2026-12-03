@@ -567,7 +567,7 @@ class SkyNoiseStepTests(unittest.TestCase):
         )
         self.assertAlmostEqual(
             camera.image_model.impulsive_noise_sigma,
-            1.4826 * 50.0,
+            np.median([80.0, 180.0]),  # median |tail residual| (spikes at 100 and 200 on 20)
         )
         self.assertEqual(
             context._pending_values["impulsive_noise_probability"],

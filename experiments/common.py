@@ -28,6 +28,7 @@ __all__ = [
     "sensor_parameters",
     "solve_body_attitude",
     "timed",
+    "trace_list",
     "validate_simulation_settings",
 ]
 
@@ -200,6 +201,20 @@ def sensor_parameters(value, parameter_type, repetitions: int, name: str) -> tup
     if not values or not all(isinstance(item, parameter_type) for item in values):
         raise TypeError(f"{name} must be {parameter_type.__name__} or a tuple of them")
     return values
+
+
+class _Discarded(list):
+    """A trace list that keeps nothing (Monte Carlo runs only keep the results)."""
+
+    def append(self, _item):
+        pass
+
+    def extend(self, _items):
+        pass
+
+
+def trace_list(keep: bool) -> list:
+    return [] if keep else _Discarded()
 
 
 def for_repetition(value, repetition: int):

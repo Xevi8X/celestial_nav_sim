@@ -17,6 +17,7 @@ from sky_render import Camera, Renderer
 from .common import (
     Location,
     for_repetition,
+    trace_list,
     frame_timing,
     seed,
     sensor_parameters,
@@ -62,6 +63,7 @@ class Input:
     locations: tuple[Location, ...]
     repetitions: int
     random_seed: int
+    keep_traces: bool = True  # per-sample update/observation/timing records
 
 
 @dataclass(frozen=True)
@@ -212,8 +214,8 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
     _validate_input(input)
     planned = plan(input)
     results = []
-    timings = []
-    observations = []
+    timings = trace_list(input.keep_traces)
+    observations = trace_list(input.keep_traces)
 
     options = navigator_options(input)
     navigator = Navigator(input.sky, **options)

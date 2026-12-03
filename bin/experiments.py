@@ -265,52 +265,57 @@ def _prepared_frames(camera, sky, accelerometer_input, magnetometer_input, posit
     return frames
 
 
-def _run_monte_carlo(repetitions: int) -> dict[int, dict[str, object]]:
-    """R1.09: per season, `repetitions` draws of the true sensor errors on the shared solved frames."""
+def _monte_carlo_season(args) -> tuple[int, dict[str, object]]:
+    """Worker: one season's `repetitions` draws of the true sensor errors (results only)."""
     from common import Sky
     from experiments import accelerometer_calibration, magnetometer_calibration, static_position
     from experiments.common import seed
     from experiments.monte_carlo import draw_sensor_parameters
+
+    month, repetitions, camera = args
+    scenario = _scenario()
+    sky = Sky(magnitude_limit=7)
+    accelerometer_input, magnetometer_input, position_input = _experiment_inputs(camera, sky, scenario)
+    frames = _frame_store(camera, sky)
+    for module in (accelerometer_calibration, magnetometer_calibration, static_position):
+        logging.getLogger(module.__name__).setLevel(logging.WARNING)  # per-sample progress x N repetitions
+    locations = tuple(dataclasses.replace(location, observation_time=location.observation_time.replace(month=month))
+                      for location in scenario["locations"])
+    draws = [
+        draw_sensor_parameters(np.random.default_rng(seed(_RANDOM_SEED, "monte-carlo", month, repetition)),
+                               scenario["accelerometer_parameters"].noise_stddev,
+                               scenario["magnetometer_parameters"].noise_stddev)
+        for repetition in range(repetitions)
+    ]
+    accelerometer_parameters = tuple(accelerometer for accelerometer, _ in draws)
+    common = {"locations": locations, "repetitions": repetitions, "keep_traces": False}
+    clock = time.perf_counter()
+    accelerometer = accelerometer_calibration.run(dataclasses.replace(
+        accelerometer_input, true_parameters=accelerometer_parameters, **common), frames)
+    LOGGER.info("Monte Carlo month %d: accelerometer done in %.0f s", month, time.perf_counter() - clock)
+    magnetometer = magnetometer_calibration.run(dataclasses.replace(
+        magnetometer_input, true_parameters=tuple(magnetometer for _, magnetometer in draws), **common), frames)
+    LOGGER.info("Monte Carlo month %d: magnetometer done in %.0f s", month, time.perf_counter() - clock)
+    position = static_position.run(dataclasses.replace(
+        position_input, true_accelerometer_parameters=accelerometer_parameters,
+        accelerometer_models=accelerometer.models, **common), frames)
+    LOGGER.info("Monte Carlo month %d done in %.0f s", month, time.perf_counter() - clock)
+    return month, {"accelerometer": accelerometer, "magnetometer": magnetometer, "position": position}
+
+
+def _run_monte_carlo(repetitions: int) -> dict[int, dict[str, object]]:
+    """R1.09: per season, `repetitions` draws of the true sensor errors on the shared solved frames."""
+    from concurrent.futures import ProcessPoolExecutor
+
+    from common import Sky
     from experiments.serialization import load_experiment_outputs
 
     camera = load_experiment_outputs(_OUTPUT_CACHE)["renderer"].camera  # tuned camera of the last full run
-    scenario = _scenario()
     sky = Sky(magnitude_limit=7)
-    inputs = _experiment_inputs(camera, sky, scenario)
-    frames = _prepared_frames(camera, sky, *inputs)
-    accelerometer_input, magnetometer_input, position_input = inputs
-    for module in (accelerometer_calibration, magnetometer_calibration, static_position):
-        logging.getLogger(module.__name__).setLevel(logging.WARNING)  # per-sample progress x N repetitions
-    seasons = {}
-    for month in _SEASON_MONTHS:
-        locations = tuple(dataclasses.replace(location, observation_time=location.observation_time.replace(month=month))
-                          for location in scenario["locations"])
-        draws = [
-            draw_sensor_parameters(np.random.default_rng(seed(_RANDOM_SEED, "monte-carlo", month, repetition)),
-                                   scenario["accelerometer_parameters"].noise_stddev,
-                                   scenario["magnetometer_parameters"].noise_stddev)
-            for repetition in range(repetitions)
-        ]
-        accelerometer_parameters = tuple(accelerometer for accelerometer, _ in draws)
-        common = {"locations": locations, "repetitions": repetitions}
-        clock = time.perf_counter()
-        LOGGER.info("Monte Carlo month %d: accelerometer, %d repetitions", month, repetitions)
-        accelerometer = accelerometer_calibration.run(dataclasses.replace(
-            accelerometer_input, true_parameters=accelerometer_parameters, **common), frames)
-        LOGGER.info("Monte Carlo month %d: magnetometer", month)
-        magnetometer = magnetometer_calibration.run(dataclasses.replace(
-            magnetometer_input, true_parameters=tuple(magnetometer for _, magnetometer in draws), **common), frames)
-        LOGGER.info("Monte Carlo month %d: static position", month)
-        position = static_position.run(dataclasses.replace(
-            position_input, true_accelerometer_parameters=accelerometer_parameters,
-            accelerometer_models=accelerometer.models, **common), frames)
-        LOGGER.info("Monte Carlo month %d done in %.0f s", month, time.perf_counter() - clock)
-        # Per-sample update traces and frame timings repeat N times: keep only the results.
-        seasons[month] = {key: dataclasses.replace(output, updates=(), timings=()) if hasattr(output, "updates")
-                          else dataclasses.replace(output, timings=())
-                          for key, output in (("accelerometer", accelerometer), ("magnetometer", magnetometer),
-                                              ("position", position))}
-    return seasons
+    _prepared_frames(camera, sky, *_experiment_inputs(camera, sky, _scenario()))
+    LOGGER.info("Monte Carlo: %d seasons x %d draws, one process per season", len(_SEASON_MONTHS), repetitions)
+    with ProcessPoolExecutor(max_workers=len(_SEASON_MONTHS)) as pool:
+        return dict(pool.map(_monte_carlo_season, [(month, repetitions, camera) for month in _SEASON_MONTHS]))
 
 
 def _seasonal_locations(locations):

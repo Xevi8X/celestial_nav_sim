@@ -25,6 +25,7 @@ from .common import (
     angle_difference_deg,
     body_from_ned,
     for_repetition,
+    trace_list,
     frame_timing,
     rotation_error_deg,
     seed,
@@ -70,6 +71,7 @@ class Input:
     locations: tuple[Location, ...]
     repetitions: int
     random_seed: int
+    keep_traces: bool = True  # per-sample update/observation/timing records
 
 
 @dataclass(frozen=True)
@@ -257,8 +259,8 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
     planned = plan(input)
     wmm = WMM2025Provider()
     results = []
-    updates = []
-    timings = []
+    updates = trace_list(input.keep_traces)
+    timings = trace_list(input.keep_traces)
     models = {}
 
     options = navigator_options(input)

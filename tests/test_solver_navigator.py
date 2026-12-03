@@ -125,13 +125,24 @@ class LostInSpaceMatchTests(unittest.TestCase):
     def test_second_solve_far_from_first_is_a_false_match(self):
         lost_in_space, tetra3_solver = self.make_solver(None)
         tetra3_solver.solve_from_image.side_effect = [
-            solver_result(RA=74.9, Dec=-19.4),
-            solver_result(RA=350.0, Dec=53.6),
+            solver_result(RA=74.9, Dec=-19.4, Prob=8e-13),
+            solver_result(RA=350.0, Dec=53.6, Prob=2e-4),
         ]
 
         result = lost_in_space.solve(Image.new("L", (8, 6)))
 
         self.assertEqual((result.ra, result.dec), (74.9, -19.4))
+
+    def test_second_solve_far_from_false_first_solve_wins_on_probability(self):
+        lost_in_space, tetra3_solver = self.make_solver(None)
+        tetra3_solver.solve_from_image.side_effect = [
+            solver_result(RA=10.0, Dec=5.0, Prob=2e-4),
+            solver_result(RA=120.0, Dec=-60.0, Prob=4.5e-15),
+        ]
+
+        result = lost_in_space.solve(Image.new("L", (8, 6)))
+
+        self.assertEqual((result.ra, result.dec), (120.0, -60.0))
 
     def test_unsolved_image_is_not_solved_twice(self):
         lost_in_space, tetra3_solver = self.make_solver(

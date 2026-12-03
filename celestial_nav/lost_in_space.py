@@ -100,9 +100,11 @@ class LostInSpace:
             refined = self._t3.solve_from_image(
                 image, fov_estimate=res["FOV"], **solve_options
             )
-            # A FOV hint can lock onto a different pattern; keep only a small correction.
-            if (refined and refined.get("RA") is not None
-                    and _separation_deg(res, refined) <= _MAX_REFINEMENT_DEG):
+            # Solutions over 1 deg apart are different patterns: one of them is a
+            # false match, so keep the one with the lower false-match probability.
+            if refined and refined.get("RA") is not None and (
+                    _separation_deg(res, refined) <= _MAX_REFINEMENT_DEG
+                    or refined["Prob"] < res["Prob"]):
                 res = refined
 
         if (

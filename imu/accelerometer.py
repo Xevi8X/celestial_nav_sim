@@ -119,8 +119,8 @@ class AccelerometerCalibration:
 
     def __init__(
         self,
-        matrix_indicator_limit=np.inf,
-        bias_indicator_limit=np.inf,
+        matrix_standard_error_limit=np.inf,
+        bias_standard_error_limit=np.inf,
         max_condition_number=1e10,
         consecutive_updates=1,
     ):
@@ -129,8 +129,8 @@ class AccelerometerCalibration:
             max_condition_number=max_condition_number,
         )
         self.max_condition_number = float(max_condition_number)
-        self.matrix_indicator_limit = float(matrix_indicator_limit)
-        self.bias_indicator_limit = float(bias_indicator_limit)
+        self.matrix_standard_error_limit = float(matrix_standard_error_limit)
+        self.bias_standard_error_limit = float(bias_standard_error_limit)
         self.consecutive_updates = int(consecutive_updates)
         self.stable_updates = 0
         self.converged = False
@@ -146,6 +146,12 @@ class AccelerometerCalibration:
     @property
     def indicators(self):
         return self.fit.indicators
+
+    @property
+    def standard_errors(self):
+        """Largest standard error over the output axes, sigma * sqrt(P_jj), of the three
+        matrix coefficients and the offset (m/s^2); sigma is the residual noise estimate."""
+        return np.max(np.outer(self.fit.residual_stddev, self.indicators), axis=0)
 
     def update(self, navigation_to_body, reading, acceleration_ned=None):
         reference = _specific_force(navigation_to_body, acceleration_ned)
@@ -163,8 +169,8 @@ class AccelerometerCalibration:
         stable = (
             self.initialized
             and self.condition_number <= self.max_condition_number
-            and np.all(self.indicators[:3] <= self.matrix_indicator_limit)
-            and self.indicators[3] <= self.bias_indicator_limit
+            and np.all(self.standard_errors[:3] <= self.matrix_standard_error_limit)
+            and self.standard_errors[3] <= self.bias_standard_error_limit
         )
         self.stable_updates = self.stable_updates + 1 if stable else 0
         self.converged = self.stable_updates >= self.consecutive_updates

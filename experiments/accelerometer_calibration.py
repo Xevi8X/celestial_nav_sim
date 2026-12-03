@@ -40,11 +40,13 @@ _AZIMUTH_AMPLITUDE_DEG = 15.0
 _ELEVATION_CENTER_DEG = 50.0
 _ELEVATION_AMPLITUDE_DEG = 30.0
 _ROLL_AMPLITUDE_DEG = 45.0
-_MATRIX_INDICATOR_LIMIT = 0.12
-_BIAS_INDICATOR_LIMIT = 1.2
+# Stop when the standard errors sigma*sqrt(P_jj) of the matrix coefficients (~0.23 deg, 0.4 %)
+# and of the offset are below target, so noisier sensors collect more samples.
+_MATRIX_STANDARD_ERROR_LIMIT = 0.004
+_BIAS_STANDARD_ERROR_LIMIT_MPS2 = 0.05
 _MAXIMUM_CONDITION_NUMBER = np.inf
 _CONSECUTIVE_UPDATES = 3
-_MAXIMUM_OBSERVATIONS = 200
+_MAXIMUM_OBSERVATIONS = 1000
 _CONVERGENCE_LOCATION = "Warsaw"
 _CONVERGENCE_AZIMUTH_DEG = 0.0
 _CONVERGENCE_ACCEPTED_SAMPLES = 500
@@ -220,8 +222,8 @@ def run_convergence(input: Input, frames: FrameStore | None = None) -> tuple[Map
     [(name, planned)] = plan_convergence(input).items()
     sensor = Accelerometer(actual, seed=run_seed)
     calibration = AccelerometerCalibration(
-        matrix_indicator_limit=_MATRIX_INDICATOR_LIMIT,
-        bias_indicator_limit=_BIAS_INDICATOR_LIMIT,
+        matrix_standard_error_limit=_MATRIX_STANDARD_ERROR_LIMIT,
+        bias_standard_error_limit=_BIAS_STANDARD_ERROR_LIMIT_MPS2,
         max_condition_number=_MAXIMUM_CONDITION_NUMBER,
         consecutive_updates=_CONSECUTIVE_UPDATES,
     )
@@ -329,8 +331,8 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
                 run_seed = _run_seed(input, repetition, location, initial_azimuth)
                 sensor = Accelerometer(actual, seed=run_seed)
                 calibration = AccelerometerCalibration(
-                    matrix_indicator_limit=_MATRIX_INDICATOR_LIMIT,
-                    bias_indicator_limit=_BIAS_INDICATOR_LIMIT,
+                    matrix_standard_error_limit=_MATRIX_STANDARD_ERROR_LIMIT,
+                    bias_standard_error_limit=_BIAS_STANDARD_ERROR_LIMIT_MPS2,
                     max_condition_number=_MAXIMUM_CONDITION_NUMBER,
                     consecutive_updates=_CONSECUTIVE_UPDATES,
                 )

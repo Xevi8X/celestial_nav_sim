@@ -162,6 +162,15 @@ def _solve_run(args) -> str:
     return name
 
 
+def _render_solve_discard(args) -> str:
+    """Worker: render one run, plate-solve it, keep the CSV and solutions, delete the video."""
+    directory, camera, camera_to_body, magnitude_limit, name, frames, _options = args
+    _render_run((directory, name, camera, camera_to_body, magnitude_limit, frames))
+    _solve_run(args)
+    (directory / f"{name}.mkv").unlink()
+    return name
+
+
 class FrameStore:
     """A directory of pre-rendered runs sharing one camera.json."""
 
@@ -185,13 +194,16 @@ class FrameStore:
         path = self.directory / "camera.json"
         return path.exists() and json.loads(path.read_text()) == self._settings
 
-    def _run_matches(self, name: str, frames: Sequence[PlannedFrame]) -> bool:
-        table, video = self.directory / f"{name}.csv", self.directory / f"{name}.mkv"
-        if not (table.exists() and video.exists()):
+    def _plan_matches(self, name: str, frames: Sequence[PlannedFrame]) -> bool:
+        table = self.directory / f"{name}.csv"
+        if not table.exists():
             return False
         with table.open(newline="") as file:
             rows = list(csv.DictReader(file))
         return rows == [frame.row(index) for index, frame in enumerate(frames)]
+
+    def _run_matches(self, name: str, frames: Sequence[PlannedFrame]) -> bool:
+        return (self.directory / f"{name}.mkv").exists() and self._plan_matches(name, frames)
 
     def render(self, runs: Mapping[str, Sequence[PlannedFrame]], workers: int | None = None) -> None:
         """Render every planned run that is missing or differs from its plan."""
@@ -218,8 +230,8 @@ class FrameStore:
 
     def _solutions_match(self, name: str, frames: Sequence[PlannedFrame], options: Mapping) -> bool:
         path = self._solutions_path(name)
-        if not (path.exists() and self._settings_match() and self._run_matches(name, frames)):
-            return False
+        if not (path.exists() and self._settings_match() and self._plan_matches(name, frames)):
+            return False  # the video itself may have been discarded after solving
         if path.stat().st_mtime < (self.directory / f"{name}.csv").stat().st_mtime:
             return False  # frames re-rendered after solving
         with np.load(path) as data:
@@ -240,6 +252,27 @@ class FrameStore:
         with ProcessPoolExecutor(max_workers=workers) as pool:
             for done, name in enumerate(pool.map(_solve_run, args), start=1):
                 LOGGER.info("Solved run %s (%d/%d)", name, done, len(args))
+
+    def prepare(self, jobs: Mapping[str, tuple[Sequence[PlannedFrame], Mapping]],
+                discard_video: frozenset[str] = frozenset(), workers: int | None = None) -> None:
+        """Render and plate-solve every run (``name -> (frames, Navigator options)``).
+
+        Runs named in ``discard_video`` keep only their CSV and solutions: they are too large
+        to store, and need re-rendering only when the solver or the plan changes.
+        """
+        discard = {name: job for name, job in jobs.items()
+                   if name in discard_video and not self._solutions_match(name, *job)}
+        self.render({name: frames for name, (frames, _) in jobs.items() if name not in discard_video})
+        if discard:
+            LOGGER.info("Frame store %s: %d runs (%d frames) to render, solve and discard", self.directory,
+                        len(discard), sum(len(frames) for frames, _ in discard.values()))
+            workers = workers or max(1, min(5, (os.cpu_count() or 2) // 2))
+            args = [(self.directory, self.camera, self.camera_to_body, self.magnitude_limit, name, tuple(frames),
+                     dict(options)) for name, (frames, options) in sorted(discard.items(), key=lambda j: -len(j[1][0]))]
+            with ProcessPoolExecutor(max_workers=workers) as pool:
+                for done, name in enumerate(pool.map(_render_solve_discard, args), start=1):
+                    LOGGER.info("Rendered, solved and discarded run %s (%d/%d)", name, done, len(args))
+        self.solve({name: job for name, job in jobs.items() if name not in discard_video})
 
     def solutions(self, name: str, frames: Sequence[PlannedFrame], options: Mapping):
         """Cached (body attitude or None, timing record) per frame, or None when not cached."""

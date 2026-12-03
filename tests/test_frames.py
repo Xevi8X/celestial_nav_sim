@@ -81,6 +81,25 @@ class FrameStoreTests(unittest.TestCase):
                 self.assertEqual(timing["match_ms"], 1.0)
             self.assertIsNone(store.solutions("run", self.plan, {"fov_range": (40, 60)}))
 
+    def test_discarded_runs_keep_only_their_solutions(self):
+        options = {"fov_range": (44, 48)}
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(frames_module, "Sky", lambda **_: None), \
+                patch.object(frames_module, "Renderer", FakeRenderer), \
+                patch.object(frames_module, "Navigator", FakeNavigator), \
+                patch.object(frames_module, "solve_body_attitude", fake_solve):
+            store = FrameStore(Path(directory), self.camera, Config.FRD_CAMERA_TO_BODY, 7)
+            jobs = {"kept": (self.plan, options), "dropped": (self.plan, options)}
+            store.prepare(jobs, discard_video=frozenset({"dropped"}), workers=1)
+            self.assertTrue((Path(directory) / "kept.mkv").exists())
+            self.assertFalse((Path(directory) / "dropped.mkv").exists())
+            dropped = store.solutions("dropped", self.plan, options)
+            kept = store.solutions("kept", self.plan, options)
+            self.assertEqual([a is None for a, _ in dropped], [a is None for a, _ in kept])
+            with patch.object(frames_module, "_render_solve_discard") as rerender:
+                store.prepare(jobs, discard_video=frozenset({"dropped"}), workers=1)
+                rerender.assert_not_called()  # cached solutions are enough
+
 
 if __name__ == "__main__":
     unittest.main()

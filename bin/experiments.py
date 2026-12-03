@@ -254,14 +254,12 @@ def _prepared_frames(camera, sky, accelerometer_input, magnetometer_input, posit
         options = module.navigator_options(experiment_input)
         for name, planned in module.plan(dataclasses.replace(experiment_input, locations=seasonal)).items():
             jobs[name] = (planned, options)
-    LOGGER.info("Rendering planned frames for %d seasons", len(_SEASON_MONTHS))
-    frames.render({name: planned for name, (planned, _) in jobs.items()})
+    # Accelerometer runs (1000 frames each, ~165 GB as video) keep only their solutions.
+    discard = frozenset(accelerometer_calibration.plan(dataclasses.replace(accelerometer_input, locations=seasonal)))
+    LOGGER.info("Rendering and plate-solving planned frames for %d seasons", len(_SEASON_MONTHS))
+    frames.prepare(jobs, discard_video=discard)
     if stage_done:
-        stage_done("frame_rendering")
-    LOGGER.info("Plate-solving planned frames for %d seasons", len(_SEASON_MONTHS))
-    frames.solve(jobs)
-    if stage_done:
-        stage_done("frame_solving")
+        stage_done("frame_preparation")
     return frames
 
 

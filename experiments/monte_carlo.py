@@ -19,12 +19,12 @@ __all__ = ["draw_sensor_parameters", "report_monte_carlo", "summarize"]
 
 # Normal draws (sigma = half the limit) clipped to the allowed ranges. Accelerometer:
 # misalignment up to 3 deg per axis, scale up to 5 %, bias magnitude up to 0.2 m/s^2,
-# noise standard deviation up to 0.2 m/s^2 per axis. Magnetometer: soft-iron matrix
+# noise standard deviation up to 0.1 m/s^2 per axis. Magnetometer: soft-iron matrix
 # elements up to 0.1 from identity, hard-iron offset up to 10 uT per axis.
 _ACC_ANGLE_SIGMA_DEG, _ACC_ANGLE_LIMIT_DEG = 1.5, 3.0
 _ACC_SCALE_SIGMA, _ACC_SCALE_LIMIT = 0.025, 0.05
 _ACC_BIAS_SIGMA, _ACC_BIAS_LIMIT = 0.08, 0.2
-_ACC_NOISE_SIGMA, _ACC_NOISE_LIMIT = 0.1, 0.2
+_ACC_NOISE_SIGMA, _ACC_NOISE_LIMIT = 0.05, 0.1
 _MAG_MATRIX_SIGMA, _MAG_MATRIX_LIMIT = 0.05, 0.1
 _MAG_OFFSET_SIGMA_UT, _MAG_OFFSET_LIMIT_UT = 5.0, 10.0
 

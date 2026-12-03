@@ -25,6 +25,7 @@ __all__ = [
     "rotation_error_deg",
     "seed",
     "solve_body_attitude",
+    "timed",
     "validate_simulation_settings",
 ]
 
@@ -169,3 +170,23 @@ def rotation_error_deg(actual: np.ndarray, estimated: np.ndarray) -> float:
 
 def angle_difference_deg(first: float, second: float) -> float:
     return float(abs((first - second + 180.0) % 360.0 - 180.0))
+
+
+def timed(iterator):
+    """Yield (item, milliseconds spent producing it) for a lazy iterator."""
+    import time
+    iterator = iter(iterator)
+    while True:
+        tic = time.perf_counter()
+        try:
+            item = next(iterator)
+        except StopIteration:
+            return
+        yield item, (time.perf_counter() - tic) * 1e3
+
+
+def frame_timing(experiment: str, run: str, frame: int, read_ms: float, navigator, solved: bool) -> dict:
+    """One benchmark record: frame read time plus the navigator's per-step solve times."""
+    timings = getattr(navigator, "last_timings", None)
+    return {"experiment": experiment, "run": run, "frame": frame, "read_ms": read_ms,
+            "solved": solved, **(timings if isinstance(timings, dict) else {})}

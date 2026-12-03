@@ -17,8 +17,10 @@ from sky_render import Camera, Renderer
 from .common import (
     Location,
     rotation_error_deg,
+    frame_timing,
     seed,
     solve_body_attitude,
+    timed,
     validate_simulation_settings,
 )
 from .frames import FrameStore, PlannedFrame, frame_images
@@ -64,6 +66,7 @@ class Output:
     results: tuple[Mapping[str, object], ...]
     updates: tuple[Mapping[str, object], ...]
     convergence: tuple[Mapping[str, object], ...] = ()
+    timings: tuple[Mapping[str, object], ...] = ()
 
 
 def _validate_input(value: Input) -> None:
@@ -141,7 +144,7 @@ def _parameter_errors(
     }
 
 
-def _maneuver_frames(input: Input, location: Location, run_seed: int, center_azimuth_deg: float, count: int):
+def _maneuver_frames(input: Input, location: Location, label, center_azimuth_deg: float, count: int):
     exposure_s = input.camera.image_model.exposure_time
     frames = []
     for observation in range(count):
@@ -153,7 +156,8 @@ def _maneuver_frames(input: Input, location: Location, run_seed: int, center_azi
             roll,
             elevation,
             azimuth,
-            seed(input.random_seed, run_seed, observation, "render"),
+            seed(input.random_seed, "accelerometer", location.name, location.observation_time.isoformat(),
+                 label, observation, "render"),
         ))
     return tuple(frames)
 
@@ -166,13 +170,14 @@ def plan(input: Input) -> dict[str, tuple[PlannedFrame, ...]]:
     """Every frame the calibration runs may use (up to the observation limit)."""
 
     return {
-        FrameStore.run_name("accelerometer", repetition, location.name, f"{azimuth:g}"): _maneuver_frames(
-            input, location, _run_seed(input, repetition, location, azimuth), azimuth, _MAXIMUM_OBSERVATIONS,
-        )
-        for repetition in range(input.repetitions)
+        _frame_run_name(location, azimuth): _maneuver_frames(input, location, azimuth, azimuth, _MAXIMUM_OBSERVATIONS)
         for location in input.locations
         for azimuth in _INITIAL_AZIMUTHS_DEG
     }
+
+
+def _frame_run_name(location: Location, azimuth) -> str:
+    return FrameStore.location_run_name("accelerometer", location, f"{azimuth:g}")
 
 
 def _convergence_location(input: Input) -> Location:
@@ -186,9 +191,8 @@ def plan_convergence(input: Input) -> dict[str, tuple[PlannedFrame, ...]]:
     """Frames of the on-demand convergence trace (not part of the main pipeline)."""
 
     location = _convergence_location(input)
-    run_seed = _run_seed(input, "convergence", location, _CONVERGENCE_AZIMUTH_DEG)
-    name = FrameStore.run_name("accelerometer", "convergence", location.name, f"{_CONVERGENCE_AZIMUTH_DEG:g}")
-    return {name: _maneuver_frames(input, location, run_seed, _CONVERGENCE_AZIMUTH_DEG, _CONVERGENCE_MAXIMUM_ATTEMPTS)}
+    name = _frame_run_name(location, f"convergence-{_CONVERGENCE_AZIMUTH_DEG:g}")
+    return {name: _maneuver_frames(input, location, "convergence", _CONVERGENCE_AZIMUTH_DEG, _CONVERGENCE_MAXIMUM_ATTEMPTS)}
 
 
 def _navigator(input: Input) -> Navigator:
@@ -294,6 +298,7 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
     actual = input.true_parameters
     results = []
     updates = []
+    timings = []
     models = {}
 
     planned = plan(input)
@@ -325,23 +330,18 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
                 exposure_s = input.camera.image_model.exposure_time
                 rejected_observations = 0
 
-                name = FrameStore.run_name("accelerometer", repetition, location.name, f"{initial_azimuth:g}")
+                name = _frame_run_name(location, initial_azimuth)
                 images = frame_images(frames, renderer, name, planned[name], input.camera_to_body)
-                for observation, (frame, image) in enumerate(zip(planned[name], images)):
+                for observation, (frame, (image, read_ms)) in enumerate(zip(planned[name], timed(images))):
                     time_s = observation * exposure_s
                     roll, elevation, azimuth = frame.roll_deg, frame.pitch_deg, frame.yaw_deg
                     reading = sensor.measure(frame.attitude)
 
-                    tic = dt.datetime.now()
                     reference_attitude = solve_body_attitude(
                         navigator, input.camera_to_body, location, frame.timestamp, image,
                     )
-                    LOGGER.debug(
-                        "Plate solve %.1f ms",
-                        (dt.datetime.now() - tic).total_seconds() * 1000.0,
-                    )
-
                     accepted = reference_attitude is not None
+                    timings.append(frame_timing("accelerometer", name, observation, read_ms, navigator, accepted))
                     elapsed = time_s + exposure_s
 
                     if accepted:
@@ -469,4 +469,4 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
                     AccelerometerParameters.average(estimates)
                 )
 
-    return Output(models, tuple(results), tuple(updates))
+    return Output(models, tuple(results), tuple(updates), timings=tuple(timings))

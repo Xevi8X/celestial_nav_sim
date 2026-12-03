@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import time
 import datetime as dt
 import logging
 import numpy as np
@@ -24,6 +25,9 @@ _OUTPUT_CACHE = _RESULTS_DIRECTORY / "experiment_outputs.pkl"
 _FRAMES_DIRECTORY = _REPOSITORY_ROOT / ".frames"
 _RANDOM_SEED = 20260805
 _REPETITIONS = 1
+# Frames are pre-rendered for four nights spread over the year (same UTC hour, local
+# midnight); the article pipeline runs on the first, Monte Carlo runs use all four.
+_SEASON_MONTHS = (1, 4, 7, 10)
 
 _SECRET_LOCATION = (0.0, 0.0, 0.0)
 
@@ -160,12 +164,21 @@ def _run_experiments() -> dict[str, object]:
     scenario = _scenario()
     locations = scenario["locations"]
     sky = Sky(magnitude_limit=7)
+    stage_seconds = {}
+    clock = time.perf_counter()
+
+    def stage_done(name):
+        nonlocal clock
+        now = time.perf_counter()
+        stage_seconds[name] = now - clock
+        clock = now
 
     LOGGER.info("Starting renderer tuning")
     renderer = renderer_tuning.run(renderer_tuning.Input(
         images=_IMAGES,
         sky=sky,
     ))
+    stage_done("renderer_tuning")
 
     accelerometer_input = _accelerometer_input(renderer.camera, sky, scenario)
     magnetometer_input = magnetometer_calibration.Input(
@@ -188,25 +201,30 @@ def _run_experiments() -> dict[str, object]:
         random_seed=_RANDOM_SEED,
     )
 
-    LOGGER.info("Rendering planned frames")
+    LOGGER.info("Rendering planned frames for %d seasons", len(_SEASON_MONTHS))
     frames = _frame_store(renderer.camera, sky)
+    seasonal = _seasonal_locations(locations)
     frames.render({
-        **accelerometer_calibration.plan(accelerometer_input),
-        **magnetometer_calibration.plan(magnetometer_input),
-        **static_position.plan(position_input),
+        **accelerometer_calibration.plan(dataclasses.replace(accelerometer_input, locations=seasonal)),
+        **magnetometer_calibration.plan(dataclasses.replace(magnetometer_input, locations=seasonal)),
+        **static_position.plan(dataclasses.replace(position_input, locations=seasonal)),
     })
+    stage_done("frame_rendering")
 
     LOGGER.info("Starting accelerometer calibration")
     accelerometer = accelerometer_calibration.run(accelerometer_input, frames)
+    stage_done("accelerometer")
 
     LOGGER.info("Starting magnetometer calibration")
     magnetometer = magnetometer_calibration.run(magnetometer_input, frames)
+    stage_done("magnetometer")
 
     LOGGER.info("Starting static-position estimation")
     position = static_position.run(
         dataclasses.replace(position_input, accelerometer_models=accelerometer.models),
         frames,
     )
+    stage_done("static_position")
 
     return {
         "locations": locations,
@@ -214,7 +232,17 @@ def _run_experiments() -> dict[str, object]:
         "accelerometer": accelerometer,
         "magnetometer": magnetometer,
         "position": position,
+        "stage_seconds": stage_seconds,
     }
+
+
+def _seasonal_locations(locations):
+    """The locations on each season's night: same UTC hour, other months."""
+    return tuple(
+        dataclasses.replace(location, observation_time=location.observation_time.replace(month=month))
+        for month in _SEASON_MONTHS
+        for location in locations
+    )
 
 
 def _run_convergence(outputs: dict[str, object]):
@@ -234,6 +262,7 @@ def _run_convergence(outputs: dict[str, object]):
 
 
 def _write_reports(outputs: dict[str, object]) -> tuple[Path, ...]:
+    from experiments.benchmark import report_benchmark
     from experiments.reporting import (
         report_accelerometer_calibration,
         report_magnetometer_calibration,
@@ -260,6 +289,11 @@ def _write_reports(outputs: dict[str, object]) -> tuple[Path, ...]:
         *report_static_position(
             outputs["position"],
             _RESULTS_DIRECTORY / "static_position",
+        ),
+        *report_benchmark(
+            outputs,
+            _RESULTS_DIRECTORY / "benchmark",
+            outputs.get("stage_seconds"),
         ),
     )
 

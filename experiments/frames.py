@@ -22,6 +22,7 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
+import cv2
 import numpy as np
 from PIL import Image
 
@@ -31,7 +32,7 @@ from sky_render import Camera, ImageFormat, Renderer
 from .common import Location, body_from_ned, camera_observer_from_body
 
 
-__all__ = ["PlannedFrame", "FrameStore", "frame_images"]
+__all__ = ["BINNING", "PlannedFrame", "FrameStore", "binned_readout", "frame_images"]
 
 
 LOGGER = logging.getLogger(__name__)
@@ -41,6 +42,15 @@ _CSV_FIELDS = (
     "time_utc", "roll_deg", "pitch_deg", "yaw_deg", "noise_seed",
 )
 _FFMPEG = "ffmpeg"
+BINNING = 2  # simulated 2x2 binned readout (IMX477 2028x1520 mode)
+
+
+def binned_readout(image: Image.Image) -> Image.Image:
+    """2x2 mean binning of a 16-bit frame, as the camera's binned readout delivers it."""
+    pixels = np.asarray(image)
+    height, width = (pixels.shape[0] // BINNING) * BINNING, (pixels.shape[1] // BINNING) * BINNING
+    binned = cv2.resize(pixels[:height, :width], (width // BINNING, height // BINNING), interpolation=cv2.INTER_AREA)
+    return Image.fromarray(binned)
 
 
 @dataclass(frozen=True)
@@ -78,6 +88,7 @@ def _settings(camera: Camera, camera_to_body, magnitude_limit: float) -> dict:
         "camera": json.loads(json.dumps(dataclasses.asdict(camera), default=lambda v: v.name)),
         "camera_to_body": np.asarray(camera_to_body, dtype=float).tolist(),
         "sky_magnitude_limit": float(magnitude_limit),
+        "binning": BINNING,
         "pixel_format": "gray16le",
         "codec": "ffv1",
     }
@@ -89,7 +100,7 @@ def _render_run(args) -> str:
     if camera.geometry.image_format is not ImageFormat.MONO16:
         raise ValueError("frame store expects a MONO16 camera")
     renderer = Renderer(Sky(magnitude_limit=magnitude_limit), camera)
-    width, height = camera.geometry.width, camera.geometry.height
+    width, height = camera.geometry.width // BINNING, camera.geometry.height // BINNING
     video, table = directory / f"{name}.mkv", directory / f"{name}.csv"
     table.unlink(missing_ok=True)  # a run is complete only once its CSV exists
     encoder = subprocess.Popen(
@@ -102,7 +113,7 @@ def _render_run(args) -> str:
     try:
         for frame in frames:
             observer = camera_observer_from_body(frame.attitude, camera_to_body, frame.location, frame.timestamp)
-            pixels = np.asarray(renderer.render(observer, noise_seed=frame.noise_seed), dtype="<u2")
+            pixels = np.asarray(binned_readout(renderer.render(observer, noise_seed=frame.noise_seed)), dtype="<u2")
             encoder.stdin.write(pixels.tobytes())
     finally:
         encoder.stdin.close()
@@ -124,6 +135,11 @@ class FrameStore:
         self.camera_to_body = np.asarray(camera_to_body, dtype=float)
         self.magnitude_limit = float(magnitude_limit)
         self._settings = _settings(camera, camera_to_body, magnitude_limit)
+
+    @staticmethod
+    def location_run_name(kind: str, location: Location, *parts: object) -> str:
+        """Run name for frames that depend on the place and night, never on the repetition."""
+        return FrameStore.run_name(kind, location.name, location.observation_time.strftime("%Y%m%d"), *parts)
 
     @staticmethod
     def run_name(*parts: object) -> str:
@@ -167,7 +183,7 @@ class FrameStore:
             raise ValueError(f"{self.directory}/camera.json does not match this camera; re-render")
         if not self._run_matches(name, frames):
             raise ValueError(f"frames of run {name} do not match the plan; re-render")
-        width, height = self.camera.geometry.width, self.camera.geometry.height
+        width, height = self.camera.geometry.width // BINNING, self.camera.geometry.height // BINNING
         size = width * height * 2
         decoder = subprocess.Popen(
             [_FFMPEG, "-loglevel", "error", "-i", str(self.directory / f"{name}.mkv"),
@@ -192,4 +208,6 @@ def frame_images(store: FrameStore | None, renderer, name: str, frames: Sequence
         return
     for frame in frames:
         observer = camera_observer_from_body(frame.attitude, camera_to_body, frame.location, frame.timestamp)
-        yield renderer.render(observer, noise_seed=frame.noise_seed)
+        image = renderer.render(observer, noise_seed=frame.noise_seed)
+        # Test doubles return non-image stand-ins; real renders get the camera readout.
+        yield binned_readout(image) if isinstance(image, Image.Image) else image

@@ -1,5 +1,5 @@
 import datetime
-import cv2
+import time as _time
 import numpy as np
 from dataclasses import dataclass
 from PIL import Image
@@ -37,18 +37,26 @@ class Navigator:
         )
         if pattern_checking_stars is not None:
             solve_options["pattern_checking_stars"] = pattern_checking_stars
-        pixels = self._binned_pixels(image)
-        return self._lis.solve_centroids(star_centroids(pixels), pixels.shape, **solve_options)
+        tic = _time.perf_counter()
+        pixels = self._pixels(image)
+        pixels_done = _time.perf_counter()
+        centroids = star_centroids(pixels)
+        detect_done = _time.perf_counter()
+        solution = self._lis.solve_centroids(centroids, pixels.shape, **solve_options)
+        self.last_timings = {  # per-step benchmark of the latest solve, in ms
+            "pixels_ms": (pixels_done - tic) * 1e3,
+            "detect_ms": (detect_done - pixels_done) * 1e3,
+            "match_ms": (_time.perf_counter() - detect_done) * 1e3,
+            "stars": len(centroids),
+        }
+        return solution
 
     @staticmethod
-    def _binned_pixels(image: Image.Image) -> np.ndarray:
-        """2x2-binned luminance (mean), as delivered by the camera's binned readout."""
-        pixels = np.asarray(image if image.mode == "I;16" or image.mode == "I" else image.convert("L"))
-        if pixels.dtype == np.int32:
-            pixels = pixels.astype(np.float32)
-        height, width = (pixels.shape[0] // 2) * 2, (pixels.shape[1] // 2) * 2
-        binned = cv2.resize(pixels[:height, :width], (width // 2, height // 2), interpolation=cv2.INTER_AREA)
-        return binned.astype(np.float32)
+    def _pixels(image: Image.Image) -> np.ndarray:
+        """Luminance as float; the image is solved at the resolution it arrives in."""
+        if image.mode == "I;16" or image.mode == "I":
+            return np.asarray(image, dtype=np.float32)
+        return np.asarray(image.convert("L"), dtype=np.float32)
 
     def estimate_orientation(
         self,
@@ -66,11 +74,14 @@ class Navigator:
         if solution is None:
             return observer
 
+        tic = _time.perf_counter()
         dir_ecef, up_ecef = self.sky.radec_to_ecef(observer, solution.ra, solution.dec, solution.roll)
         ecef_to_ned = ECEF.ecef_to_ned(observer.latitude, observer.longitude)
         look_dir = ecef_to_ned @ dir_ecef
         look_up = ecef_to_ned @ up_ecef
         observer.set_look_direction(look_dir=look_dir, look_up=look_up)
+        if isinstance(getattr(self, "last_timings", None), dict):
+            self.last_timings["attitude_ms"] = (_time.perf_counter() - tic) * 1e3
         return observer
 
     @dataclass

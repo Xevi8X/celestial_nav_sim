@@ -244,7 +244,7 @@ class NavigatorOrientationTests(unittest.TestCase):
         navigator.find_solution(image)
 
         args, kwargs = navigator._lis.solve_centroids.call_args
-        self.assertEqual(args[1], (3, 4))  # 2x2-binned 6x8 image
+        self.assertEqual(args[1], (6, 8))
         self.assertEqual(kwargs, dict(distortion=0.0, pattern_checking_stars=12))
 
     def test_find_solution_preserves_default_solver_call_shape(self):
@@ -255,7 +255,7 @@ class NavigatorOrientationTests(unittest.TestCase):
         navigator.find_solution(image)
 
         args, kwargs = navigator._lis.solve_centroids.call_args
-        self.assertEqual(args[1], (3, 4))  # 2x2-binned 6x8 image
+        self.assertEqual(args[1], (6, 8))
         self.assertEqual(kwargs, dict(distortion=0.0))
 
     def test_star_centroids_are_subpixel_and_brightest_first(self):

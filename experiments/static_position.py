@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
@@ -16,6 +17,7 @@ from sky_render import Camera, Renderer
 
 from .common import (
     Location,
+    frame_timing,
     seed,
     solve_body_attitude,
     validate_simulation_settings,
@@ -66,6 +68,7 @@ class Input:
 class Output:
     results: tuple[Mapping[str, object], ...]
     observations: tuple[Mapping[str, object], ...]
+    timings: tuple[Mapping[str, object], ...] = ()
 
 
 def _validate_input(input: Input) -> None:
@@ -180,22 +183,22 @@ def plan(input: Input) -> dict[str, tuple[PlannedFrame, ...]]:
 
     exposure_s = input.camera.image_model.exposure_time
     runs = {}
-    for repetition in range(input.repetitions):
-        for location in input.locations:
-            for block, azimuth in enumerate(_AZIMUTHS_DEG):
-                frames = []
-                for attempt in range(_MAXIMUM_ATTEMPTS_PER_DIRECTION):
-                    sample = block * _MAXIMUM_ATTEMPTS_PER_DIRECTION + attempt
-                    frames.append(PlannedFrame(
-                        location,
-                        location.observation_time + dt.timedelta(seconds=sample * exposure_s),
-                        _ROLL_DEG,
-                        _PITCH_DEG,
-                        float(azimuth),
-                        seed(input.random_seed, "position", repetition, location.name, sample, "render"),
-                    ))
-                name = FrameStore.run_name("position", repetition, location.name, _direction_name(azimuth))
-                runs[name] = tuple(frames)
+    for location in input.locations:
+        for block, azimuth in enumerate(_AZIMUTHS_DEG):
+            frames = []
+            for attempt in range(_MAXIMUM_ATTEMPTS_PER_DIRECTION):
+                sample = block * _MAXIMUM_ATTEMPTS_PER_DIRECTION + attempt
+                frames.append(PlannedFrame(
+                    location,
+                    location.observation_time + dt.timedelta(seconds=sample * exposure_s),
+                    _ROLL_DEG,
+                    _PITCH_DEG,
+                    float(azimuth),
+                    seed(input.random_seed, "position", location.name,
+                         location.observation_time.isoformat(), sample, "render"),
+                ))
+            name = FrameStore.location_run_name("position", location, _direction_name(azimuth))
+            runs[name] = tuple(frames)
     return runs
 
 
@@ -208,6 +211,7 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
     _validate_input(input)
     planned = plan(input)
     results = []
+    timings = []
     observations = []
 
     fov = input.camera.geometry.fov
@@ -267,12 +271,14 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
                 direction_positions = []
                 direction_observations = []
                 direction_inliers = np.empty(0, dtype=bool)
-                name = FrameStore.run_name("position", repetition, location.name, direction)
+                name = FrameStore.location_run_name("position", location, direction)
                 images = frame_images(frames, renderer, name, planned[name], input.camera_to_body)
                 for direction_attempt, frame in enumerate(planned[name]):
                     if direction_valid >= _SAMPLES_PER_POSE:
                         break
+                    tic = time.perf_counter()
                     image = next(images)
+                    read_ms = (time.perf_counter() - tic) * 1e3
                     sample = block * _MAXIMUM_ATTEMPTS_PER_DIRECTION + direction_attempt
                     attempted_images += 1
                     direction_attempts += 1
@@ -294,6 +300,8 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
                         timestamp,
                         image,
                     )
+                    timings.append(frame_timing("position", name, direction_attempt, read_ms, navigator,
+                                                estimated_attitude is not None))
                     if estimated_attitude is not None:
                         solved_images += 1
                         try:
@@ -439,4 +447,4 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
                 rejected_images,
             )
 
-    return Output(tuple(results), tuple(observations))
+    return Output(tuple(results), tuple(observations), tuple(timings))

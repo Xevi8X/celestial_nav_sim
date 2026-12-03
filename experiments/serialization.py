@@ -15,7 +15,7 @@ __all__ = ["load_experiment_outputs", "save_experiment_outputs"]
 # magnetometer parameter-error metrics.  Version 1 also used a different
 # held-out heading-error experiment, so it must not be relabelled by the
 # current report generator.
-_FORMAT = "celestial-nav-sim-outputs-v2"
+_FORMAT = "celestial-nav-sim-outputs-v3"
 
 
 def save_experiment_outputs(

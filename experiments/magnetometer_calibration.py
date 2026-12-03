@@ -25,8 +25,10 @@ from .common import (
     angle_difference_deg,
     body_from_ned,
     rotation_error_deg,
+    frame_timing,
     seed,
     solve_body_attitude,
+    timed,
     validate_simulation_settings,
 )
 from .frames import FrameStore, PlannedFrame, frame_images
@@ -75,6 +77,7 @@ class Output:
     models: Mapping[tuple[str, int], MagnetometerParameters]
     results: tuple[Mapping[str, object], ...]
     updates: tuple[Mapping[str, object], ...]
+    timings: tuple[Mapping[str, object], ...] = ()
 
 
 def _validate_input(value: Input) -> None:
@@ -208,8 +211,8 @@ def _parameter_errors(
     }
 
 
-def _run_name(repetition, location: Location, procedure: str) -> str:
-    return FrameStore.run_name("magnetometer", repetition, location.name, procedure)
+def _run_name(location: Location, procedure: str) -> str:
+    return FrameStore.location_run_name("magnetometer", location, procedure)
 
 
 def _run_seed(input: Input, repetition, location: Location, procedure: str) -> int:
@@ -221,21 +224,20 @@ def plan(input: Input) -> dict[str, tuple[PlannedFrame, ...]]:
 
     exposure_s = input.camera.image_model.exposure_time
     runs = {}
-    for repetition in range(input.repetitions):
-        for location in input.locations:
-            for procedure, constrained in _PROCEDURES:
-                run_seed = _run_seed(input, repetition, location, procedure)
-                runs[_run_name(repetition, location, procedure)] = tuple(
-                    PlannedFrame(
-                        location,
-                        location.observation_time + dt.timedelta(seconds=index * exposure_s),
-                        roll,
-                        pitch,
-                        yaw,
-                        seed(run_seed, index, "render"),
-                    )
-                    for index, (roll, pitch, yaw) in enumerate(_orientations(constrained))
+    for location in input.locations:
+        for procedure, constrained in _PROCEDURES:
+            runs[_run_name(location, procedure)] = tuple(
+                PlannedFrame(
+                    location,
+                    location.observation_time + dt.timedelta(seconds=index * exposure_s),
+                    roll,
+                    pitch,
+                    yaw,
+                    seed(input.random_seed, "magnetometer", location.name,
+                         location.observation_time.isoformat(), procedure, index, "render"),
                 )
+                for index, (roll, pitch, yaw) in enumerate(_orientations(constrained))
+            )
     return runs
 
 
@@ -251,6 +253,7 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
     actual = input.true_parameters
     results = []
     updates = []
+    timings = []
     models = {}
 
     fov = input.camera.geometry.fov
@@ -270,7 +273,7 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
             fitted = {}
 
             for procedure, constrained in _PROCEDURES:
-                name = _run_name(repetition, location, procedure)
+                name = _run_name(location, procedure)
                 poses = planned[name]
                 LOGGER.info(
                     "Magnetometer calibration: %s, repetition %d/%d, %s "
@@ -295,7 +298,7 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
                 accepted_observations = 0
                 rejected_observations = 0
                 images = frame_images(frames, renderer, name, poses, input.camera_to_body)
-                for index, (frame, image) in enumerate(zip(poses, images)):
+                for index, (frame, (image, read_ms)) in enumerate(zip(poses, timed(images))):
                     roll, pitch, yaw = frame.roll_deg, frame.pitch_deg, frame.yaw_deg
                     actual_attitude = frame.attitude
                     reading = sensor.measure(actual_attitude @ field_ned)
@@ -308,6 +311,7 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
                         image,
                     )
                     accepted = estimated_attitude is not None
+                    timings.append(frame_timing("magnetometer", name, index, read_ms, navigator, accepted))
                     if accepted:
                         calibration.update(
                             estimated_attitude @ field_ned,
@@ -496,4 +500,4 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
                     ),
                 })
 
-    return Output(models, tuple(results), tuple(updates))
+    return Output(models, tuple(results), tuple(updates), tuple(timings))

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
-import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
@@ -17,15 +16,16 @@ from sky_render import Camera, Renderer
 
 from .common import (
     Location,
+    for_repetition,
     frame_timing,
     seed,
-    solve_body_attitude,
+    sensor_parameters,
     validate_simulation_settings,
 )
-from .frames import FrameStore, PlannedFrame, frame_images
+from .frames import FrameStore, PlannedFrame, frame_attitudes
 
 
-__all__ = ["Input", "Output", "plan", "run"]
+__all__ = ["Input", "Output", "navigator_options", "plan", "run"]
 
 
 LOGGER = logging.getLogger(__name__)
@@ -55,7 +55,7 @@ class Input:
     camera: Camera
     sky: Sky
     camera_to_body: np.ndarray
-    true_accelerometer_parameters: AccelerometerParameters
+    true_accelerometer_parameters: AccelerometerParameters | tuple[AccelerometerParameters, ...]  # one per repetition
     accelerometer_models: Mapping[
         tuple[str, int], AccelerometerParameters
     ]
@@ -85,13 +85,8 @@ def _validate_input(input: Input) -> None:
     camera_to_body = np.asarray(input.camera_to_body)
     if camera_to_body.shape != (3, 3) or not np.isfinite(camera_to_body).all():
         raise ValueError("camera_to_body must be a finite 3x3 matrix")
-    if not isinstance(
-        input.true_accelerometer_parameters,
-        AccelerometerParameters,
-    ):
-        raise TypeError(
-            "true_accelerometer_parameters must be AccelerometerParameters"
-        )
+    sensor_parameters(input.true_accelerometer_parameters, AccelerometerParameters,
+                      input.repetitions, "true_accelerometer_parameters")
     required_keys = tuple(
         (location.name, repetition)
         for repetition in range(input.repetitions)
@@ -178,6 +173,12 @@ def _direction_name(azimuth: float) -> str:
     return _CARDINAL_DIRECTION_NAMES.get(float(azimuth), f"{float(azimuth):g} deg")
 
 
+def navigator_options(input: Input) -> dict:
+    fov = input.camera.geometry.fov
+    return {"fov_range": (max(1, round(fov) - 2), min(179, round(fov) + 2)),
+            "pattern_checking_stars": _PATTERN_CHECKING_STARS}
+
+
 def plan(input: Input) -> dict[str, tuple[PlannedFrame, ...]]:
     """Every frame the experiment may use: a fixed block of attempts per direction."""
 
@@ -214,13 +215,8 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
     timings = []
     observations = []
 
-    fov = input.camera.geometry.fov
-    fov_range = (max(1, round(fov) - 2), min(179, round(fov) + 2))
-    navigator = Navigator(
-        input.sky,
-        fov_range=fov_range,
-        pattern_checking_stars=_PATTERN_CHECKING_STARS,
-    )
+    options = navigator_options(input)
+    navigator = Navigator(input.sky, **options)
     renderer = Renderer(input.sky, input.camera) if frames is None else None
 
     for repetition in range(input.repetitions):
@@ -242,12 +238,13 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
                 (location.name, repetition)
             ]
             sensor = Accelerometer(
-                input.true_accelerometer_parameters,
+                for_repetition(input.true_accelerometer_parameters, repetition),
                 seed=seed(
                     input.random_seed,
                     "position",
                     repetition,
                     location.name,
+                    location.observation_time.isoformat(),
                 ),
             )
             ecef_to_ned = ECEF.ecef_to_ned(
@@ -272,13 +269,12 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
                 direction_observations = []
                 direction_inliers = np.empty(0, dtype=bool)
                 name = FrameStore.location_run_name("position", location, direction)
-                images = frame_images(frames, renderer, name, planned[name], input.camera_to_body)
+                solved = frame_attitudes(frames, renderer, navigator, options, name, planned[name],
+                                         input.camera_to_body)
                 for direction_attempt, frame in enumerate(planned[name]):
                     if direction_valid >= _SAMPLES_PER_POSE:
                         break
-                    tic = time.perf_counter()
-                    image = next(images)
-                    read_ms = (time.perf_counter() - tic) * 1e3
+                    estimated_attitude, timing = next(solved)
                     sample = block * _MAXIMUM_ATTEMPTS_PER_DIRECTION + direction_attempt
                     attempted_images += 1
                     direction_attempts += 1
@@ -293,14 +289,7 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
                         ],
                         axis=0,
                     )
-                    estimated_attitude = solve_body_attitude(
-                        navigator,
-                        input.camera_to_body,
-                        location,
-                        timestamp,
-                        image,
-                    )
-                    timings.append(frame_timing("position", name, direction_attempt, read_ms, navigator,
+                    timings.append(frame_timing("position", name, direction_attempt, timing,
                                                 estimated_attitude is not None))
                     if estimated_attitude is not None:
                         solved_images += 1
@@ -361,7 +350,7 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
                             len(zeniths) + direction_valid,
                         )
 
-                images.close()
+                solved.close()
                 retained_indices = np.flatnonzero(
                     direction_inliers
                 )[:_SAMPLES_PER_POSE]

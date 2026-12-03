@@ -24,17 +24,17 @@ from .common import (
     Location,
     angle_difference_deg,
     body_from_ned,
-    rotation_error_deg,
+    for_repetition,
     frame_timing,
+    rotation_error_deg,
     seed,
-    solve_body_attitude,
-    timed,
+    sensor_parameters,
     validate_simulation_settings,
 )
-from .frames import FrameStore, PlannedFrame, frame_images
+from .frames import FrameStore, PlannedFrame, frame_attitudes
 
 
-__all__ = ["Input", "Output", "plan", "run"]
+__all__ = ["Input", "Output", "navigator_options", "plan", "run"]
 
 
 
@@ -66,7 +66,7 @@ class Input:
     camera: Camera
     sky: Sky
     camera_to_body: np.ndarray
-    true_parameters: MagnetometerParameters
+    true_parameters: MagnetometerParameters | tuple[MagnetometerParameters, ...]  # one per repetition
     locations: tuple[Location, ...]
     repetitions: int
     random_seed: int
@@ -94,15 +94,15 @@ def _validate_input(value: Input) -> None:
     camera_to_body = np.asarray(value.camera_to_body)
     if camera_to_body.shape != (3, 3) or not np.isfinite(camera_to_body).all():
         raise ValueError("camera_to_body must be a finite 3x3 matrix")
-    if not isinstance(value.true_parameters, MagnetometerParameters):
-        raise TypeError("true_parameters must be MagnetometerParameters")
-    parameter_values = (
-        value.true_parameters.transformation_matrix,
-        value.true_parameters.offset,
-        value.true_parameters.noise_stddev,
-    )
-    if not all(np.isfinite(part).all() for part in parameter_values):
-        raise ValueError("magnetometer parameters must be finite")
+    for parameters in sensor_parameters(value.true_parameters, MagnetometerParameters,
+                                        value.repetitions, "true_parameters"):
+        parameter_values = (
+            parameters.transformation_matrix,
+            parameters.offset,
+            parameters.noise_stddev,
+        )
+        if not all(np.isfinite(part).all() for part in parameter_values):
+            raise ValueError("magnetometer parameters must be finite")
 
 
 def _orientations(constrained: bool):
@@ -216,7 +216,13 @@ def _run_name(location: Location, procedure: str) -> str:
 
 
 def _run_seed(input: Input, repetition, location: Location, procedure: str) -> int:
-    return seed(input.random_seed, "magnetometer", repetition, location.name, procedure)
+    return seed(input.random_seed, "magnetometer", repetition, location.name,
+                location.observation_time.isoformat(), procedure)
+
+
+def navigator_options(input: Input) -> dict:
+    fov = input.camera.geometry.fov
+    return {"fov_range": (max(1, round(fov) - 2), min(179, round(fov) + 2))}
 
 
 def plan(input: Input) -> dict[str, tuple[PlannedFrame, ...]]:
@@ -250,18 +256,17 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
     _validate_input(input)
     planned = plan(input)
     wmm = WMM2025Provider()
-    actual = input.true_parameters
     results = []
     updates = []
     timings = []
     models = {}
 
-    fov = input.camera.geometry.fov
-    fov_range = (max(1, round(fov) - 2), min(179, round(fov) + 2))
-    navigator = Navigator(input.sky, fov_range=fov_range)
+    options = navigator_options(input)
+    navigator = Navigator(input.sky, **options)
     renderer = Renderer(input.sky, input.camera) if frames is None else None
 
     for repetition in range(input.repetitions):
+        actual = for_repetition(input.true_parameters, repetition)
         for location in input.locations:
             field = wmm.field(
                 location.latitude_deg,
@@ -297,21 +302,14 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
 
                 accepted_observations = 0
                 rejected_observations = 0
-                images = frame_images(frames, renderer, name, poses, input.camera_to_body)
-                for index, (frame, (image, read_ms)) in enumerate(zip(poses, timed(images))):
+                solved = frame_attitudes(frames, renderer, navigator, options, name, poses, input.camera_to_body)
+                for index, (frame, (estimated_attitude, timing)) in enumerate(zip(poses, solved)):
                     roll, pitch, yaw = frame.roll_deg, frame.pitch_deg, frame.yaw_deg
                     actual_attitude = frame.attitude
                     reading = sensor.measure(actual_attitude @ field_ned)
 
-                    estimated_attitude = solve_body_attitude(
-                        navigator,
-                        input.camera_to_body,
-                        location,
-                        frame.timestamp,
-                        image,
-                    )
                     accepted = estimated_attitude is not None
-                    timings.append(frame_timing("magnetometer", name, index, read_ms, navigator, accepted))
+                    timings.append(frame_timing("magnetometer", name, index, timing, accepted))
                     if accepted:
                         calibration.update(
                             estimated_attitude @ field_ned,
@@ -358,7 +356,7 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
                         )
                     if calibration.converged:
                         break
-                images.close()
+                solved.close()
 
                 LOGGER.info(
                     "Magnetometer calibration %s/%s finished: %s, "
@@ -395,6 +393,7 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
                     "magnetometer-test-noise",
                     repetition,
                     location.name,
+                    location.observation_time.isoformat(),
                 ),
             )
 

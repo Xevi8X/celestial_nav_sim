@@ -10,7 +10,7 @@ from PIL import Image
 from common import Config
 from experiments import frames as frames_module
 from experiments.common import Location
-from experiments.frames import FrameStore, PlannedFrame, binned_readout
+from experiments.frames import FrameStore, PlannedFrame, binned_readout, frame_attitudes
 from sky_render import Camera, CameraGeometry, CameraImageModel, ImageFormat
 
 
@@ -21,6 +21,16 @@ class FakeRenderer:
     def render(self, _observer, noise_seed):
         pixels = np.random.default_rng(noise_seed).integers(0, 65536, self.shape, dtype=np.uint16)
         return Image.fromarray(pixels)
+
+
+class FakeNavigator:
+    def __init__(self, _sky, **_options):
+        self.last_timings = {"match_ms": 1.0}
+
+
+def fake_solve(_navigator, _camera_to_body, _location, _timestamp, image):
+    value = int(np.asarray(image)[0, 0])
+    return None if value % 2 else np.eye(3) * value  # odd pixel: unsolved
 
 
 class FrameStoreTests(unittest.TestCase):
@@ -48,6 +58,28 @@ class FrameStoreTests(unittest.TestCase):
             other = FrameStore(Path(directory), self.camera, np.eye(3), 7)
             with self.assertRaises(ValueError):
                 next(other.read("run", self.plan))
+
+    def test_solutions_are_cached_per_navigator_options_and_match_a_fresh_solve(self):
+        options = {"fov_range": (44, 48)}
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(frames_module, "Sky", lambda **_: None), \
+                patch.object(frames_module, "Renderer", FakeRenderer), \
+                patch.object(frames_module, "Navigator", FakeNavigator), \
+                patch.object(frames_module, "solve_body_attitude", fake_solve):
+            store = FrameStore(Path(directory), self.camera, Config.FRD_CAMERA_TO_BODY, 7)
+            store.render({"run": self.plan}, workers=1)
+            self.assertIsNone(store.solutions("run", self.plan, options))
+            fresh = list(frame_attitudes(store, None, FakeNavigator(None), options, "run", self.plan,
+                                         Config.FRD_CAMERA_TO_BODY))
+            store.solve({"run": (self.plan, options)}, workers=1)
+            cached = store.solutions("run", self.plan, options)
+            self.assertEqual(len(cached), len(self.plan))
+            for (attitude, timing), (expected, _) in zip(cached, fresh):
+                self.assertEqual(attitude is None, expected is None)
+                if expected is not None:
+                    np.testing.assert_array_equal(attitude, expected)
+                self.assertEqual(timing["match_ms"], 1.0)
+            self.assertIsNone(store.solutions("run", self.plan, {"fov_range": (40, 60)}))
 
 
 if __name__ == "__main__":

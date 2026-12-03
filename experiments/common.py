@@ -23,7 +23,9 @@ __all__ = [
     "camera_observer_from_body",
     "render_and_solve_body_attitude",
     "rotation_error_deg",
+    "for_repetition",
     "seed",
+    "sensor_parameters",
     "solve_body_attitude",
     "timed",
     "validate_simulation_settings",
@@ -185,8 +187,21 @@ def timed(iterator):
         yield item, (time.perf_counter() - tic) * 1e3
 
 
-def frame_timing(experiment: str, run: str, frame: int, read_ms: float, navigator, solved: bool) -> dict:
+def frame_timing(experiment: str, run: str, frame: int, timing: dict, solved: bool) -> dict:
     """One benchmark record: frame read time plus the navigator's per-step solve times."""
-    timings = getattr(navigator, "last_timings", None)
-    return {"experiment": experiment, "run": run, "frame": frame, "read_ms": read_ms,
-            "solved": solved, **(timings if isinstance(timings, dict) else {})}
+    return {"experiment": experiment, "run": run, "frame": frame, "solved": solved, **timing}
+
+
+def sensor_parameters(value, parameter_type, repetitions: int, name: str) -> tuple:
+    """Validate true sensor parameters: one value for every repetition, or a tuple of one per repetition."""
+    values = value if isinstance(value, tuple) else (value,)
+    if isinstance(value, tuple) and len(value) != repetitions:
+        raise ValueError(f"{name} must have one entry per repetition")
+    if not values or not all(isinstance(item, parameter_type) for item in values):
+        raise TypeError(f"{name} must be {parameter_type.__name__} or a tuple of them")
+    return values
+
+
+def for_repetition(value, repetition: int):
+    """The true sensor parameters of one repetition (see sensor_parameters)."""
+    return value[repetition] if isinstance(value, tuple) else value

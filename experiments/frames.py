@@ -4,7 +4,9 @@ Experiments first plan the frames they may need (time, location, attitude, noise
 seed), the plan is rendered once into ``<directory>/<run>.mkv`` (FFV1, gray16le)
 with ``<run>.csv`` beside it, and the experiments then read the frames back
 instead of rendering. Rendering depends only on the camera, never on IMU errors,
-so the same frames serve every sensor-error Monte Carlo run.
+so the same frames serve every sensor-error Monte Carlo run. Plate solving does not
+depend on the IMU either: ``solve`` caches each run's solved body attitudes in
+``<run>.solved.npz``, so Monte Carlo repetitions only simulate the sensors.
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ from __future__ import annotations
 import csv
 import dataclasses
 import datetime as dt
+import hashlib
 import json
 import logging
 import os
@@ -26,13 +29,14 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from celestial_nav import Navigator
 from common import Config, Sky
 from sky_render import Camera, ImageFormat, Renderer
 
-from .common import Location, body_from_ned, camera_observer_from_body
+from .common import Location, body_from_ned, camera_observer_from_body, solve_body_attitude, timed
 
 
-__all__ = ["BINNING", "PlannedFrame", "FrameStore", "binned_readout", "frame_images"]
+__all__ = ["BINNING", "PlannedFrame", "FrameStore", "binned_readout", "frame_attitudes", "frame_images"]
 
 
 LOGGER = logging.getLogger(__name__)
@@ -126,6 +130,38 @@ def _render_run(args) -> str:
     return name
 
 
+def _solver_fingerprint() -> str:
+    """Hash of the solver code: cached solutions are stale once it changes."""
+    digest = hashlib.sha256()
+    for path in sorted((Path(__file__).resolve().parents[1] / "celestial_nav").glob("*.py")):
+        digest.update(path.name.encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()[:16]
+
+
+def _solution_key(options: Mapping) -> str:
+    return json.dumps({"navigator": options, "solver": _solver_fingerprint()}, sort_keys=True)
+
+
+def _solve_run(args) -> str:
+    """Worker: plate-solve every frame of one run into <name>.solved.npz."""
+    directory, camera, camera_to_body, magnitude_limit, name, frames, options = args
+    store = FrameStore(directory, camera, camera_to_body, magnitude_limit)
+    navigator = Navigator(Sky(magnitude_limit=magnitude_limit), **options)
+    attitudes = np.full((len(frames), 3, 3), np.nan)
+    timings = []
+    for index, (frame, (image, read_ms)) in enumerate(zip(frames, timed(store.read(name, frames)))):
+        attitude = solve_body_attitude(navigator, store.camera_to_body, frame.location, frame.timestamp, image)
+        if attitude is not None:
+            attitudes[index] = attitude
+        timings.append({"read_ms": read_ms, **navigator.last_timings})
+    path = store._solutions_path(name)
+    with open(path.with_suffix(".tmp"), "wb") as file:  # np.savez appends .npz to bare names
+        np.savez(file, attitudes=attitudes, timings=json.dumps(timings), key=_solution_key(options))
+    path.with_suffix(".tmp").replace(path)
+    return name
+
+
 class FrameStore:
     """A directory of pre-rendered runs sharing one camera.json."""
 
@@ -177,6 +213,43 @@ class FrameStore:
             for done, name in enumerate(pool.map(_render_run, jobs), start=1):
                 LOGGER.info("Rendered run %s (%d/%d)", name, done, len(jobs))
 
+    def _solutions_path(self, name: str) -> Path:
+        return self.directory / f"{name}.solved.npz"
+
+    def _solutions_match(self, name: str, frames: Sequence[PlannedFrame], options: Mapping) -> bool:
+        path = self._solutions_path(name)
+        if not (path.exists() and self._settings_match() and self._run_matches(name, frames)):
+            return False
+        if path.stat().st_mtime < (self.directory / f"{name}.csv").stat().st_mtime:
+            return False  # frames re-rendered after solving
+        with np.load(path) as data:
+            return str(data["key"]) == _solution_key(options)
+
+    def solve(self, jobs: Mapping[str, tuple[Sequence[PlannedFrame], Mapping]], workers: int | None = None) -> None:
+        """Plate-solve every frame of each run (``name -> (frames, Navigator options)``) not yet cached."""
+        todo = [(name, tuple(frames), dict(options)) for name, (frames, options) in jobs.items()
+                if not self._solutions_match(name, frames, options)]
+        LOGGER.info("Frame store %s: %d runs (%d frames) to solve, %d cached", self.directory, len(todo),
+                    sum(len(frames) for _, frames, _ in todo), len(jobs) - len(todo))
+        if not todo:
+            return
+        # Each worker holds a Sky and a tetra3 database: fewer workers than rendering.
+        workers = workers or max(1, min(4, (os.cpu_count() or 2) // 3))
+        args = [(self.directory, self.camera, self.camera_to_body, self.magnitude_limit, name, frames, options)
+                for name, frames, options in sorted(todo, key=lambda job: -len(job[1]))]
+        with ProcessPoolExecutor(max_workers=workers) as pool:
+            for done, name in enumerate(pool.map(_solve_run, args), start=1):
+                LOGGER.info("Solved run %s (%d/%d)", name, done, len(args))
+
+    def solutions(self, name: str, frames: Sequence[PlannedFrame], options: Mapping):
+        """Cached (body attitude or None, timing record) per frame, or None when not cached."""
+        if not self._solutions_match(name, frames, options):
+            return None
+        with np.load(self._solutions_path(name)) as data:
+            attitudes, timings = data["attitudes"], json.loads(str(data["timings"]))
+        return [(None if np.isnan(attitude).any() else attitude, timing)
+                for attitude, timing in zip(attitudes, timings)]
+
     def read(self, name: str, frames: Sequence[PlannedFrame]) -> Iterator[Image.Image]:
         """Yield the frames of one run in plan order; stops early without decoding the rest."""
         if not self._settings_match():
@@ -211,3 +284,24 @@ def frame_images(store: FrameStore | None, renderer, name: str, frames: Sequence
         image = renderer.render(observer, noise_seed=frame.noise_seed)
         # Test doubles return non-image stand-ins; real renders get the camera readout.
         yield binned_readout(image) if isinstance(image, Image.Image) else image
+
+
+def frame_attitudes(store: FrameStore | None, renderer, navigator, options: Mapping, name: str,
+                    frames: Sequence[PlannedFrame], camera_to_body):
+    """(solved body attitude or None, timing record) per planned frame.
+
+    Cached solutions are used when the store has them; otherwise each frame is read
+    (or rendered) and solved now with ``navigator``, built from ``options``.
+    """
+    cached = store.solutions(name, frames, options) if store is not None else None
+    if cached is not None:
+        yield from cached
+        return
+    images = frame_images(store, renderer, name, frames, camera_to_body)
+    try:
+        for frame, (image, read_ms) in zip(frames, timed(images)):
+            attitude = solve_body_attitude(navigator, camera_to_body, frame.location, frame.timestamp, image)
+            timings = getattr(navigator, "last_timings", None)
+            yield attitude, {"read_ms": read_ms, **(timings if isinstance(timings, dict) else {})}
+    finally:
+        images.close()

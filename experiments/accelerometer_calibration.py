@@ -16,17 +16,18 @@ from sky_render import Camera, Renderer
 
 from .common import (
     Location,
-    rotation_error_deg,
+    for_repetition,
     frame_timing,
+    rotation_error_deg,
     seed,
+    sensor_parameters,
     solve_body_attitude,
-    timed,
     validate_simulation_settings,
 )
-from .frames import FrameStore, PlannedFrame, frame_images
+from .frames import FrameStore, PlannedFrame, frame_attitudes, frame_images
 
 
-__all__ = ["Input", "Output", "plan", "plan_convergence", "run", "run_convergence"]
+__all__ = ["Input", "Output", "navigator_options", "plan", "plan_convergence", "run", "run_convergence"]
 
 
 LOGGER = logging.getLogger(__name__)
@@ -54,7 +55,7 @@ class Input:
     camera: Camera
     sky: Sky
     camera_to_body: np.ndarray
-    true_parameters: AccelerometerParameters
+    true_parameters: AccelerometerParameters | tuple[AccelerometerParameters, ...]  # one per repetition
     locations: tuple[Location, ...]
     repetitions: int
     random_seed: int
@@ -83,16 +84,16 @@ def _validate_input(value: Input) -> None:
     camera_to_body = np.asarray(value.camera_to_body)
     if camera_to_body.shape != (3, 3) or not np.isfinite(camera_to_body).all():
         raise ValueError("camera_to_body must be a finite 3x3 matrix")
-    if not isinstance(value.true_parameters, AccelerometerParameters):
-        raise TypeError("true_parameters must be AccelerometerParameters")
-    parameter_values = (
-        value.true_parameters.assembly_matrix,
-        value.true_parameters.axis_scale,
-        value.true_parameters.bias,
-        value.true_parameters.noise_stddev,
-    )
-    if not all(np.isfinite(part).all() for part in parameter_values):
-        raise ValueError("accelerometer parameters must be finite")
+    for parameters in sensor_parameters(value.true_parameters, AccelerometerParameters,
+                                        value.repetitions, "true_parameters"):
+        parameter_values = (
+            parameters.assembly_matrix,
+            parameters.axis_scale,
+            parameters.bias,
+            parameters.noise_stddev,
+        )
+        if not all(np.isfinite(part).all() for part in parameter_values):
+            raise ValueError("accelerometer parameters must be finite")
 
 
 def _maneuver_pose(
@@ -163,7 +164,8 @@ def _maneuver_frames(input: Input, location: Location, label, center_azimuth_deg
 
 
 def _run_seed(input: Input, repetition, location: Location, azimuth: float) -> int:
-    return seed(input.random_seed, "accelerometer", repetition, location.name, azimuth)
+    return seed(input.random_seed, "accelerometer", repetition, location.name,
+                location.observation_time.isoformat(), azimuth)
 
 
 def plan(input: Input) -> dict[str, tuple[PlannedFrame, ...]]:
@@ -195,9 +197,13 @@ def plan_convergence(input: Input) -> dict[str, tuple[PlannedFrame, ...]]:
     return {name: _maneuver_frames(input, location, "convergence", _CONVERGENCE_AZIMUTH_DEG, _CONVERGENCE_MAXIMUM_ATTEMPTS)}
 
 
-def _navigator(input: Input) -> Navigator:
+def navigator_options(input: Input) -> dict:
     fov = input.camera.geometry.fov
-    return Navigator(input.sky, fov_range=(max(1, round(fov) - 2), min(179, round(fov) + 2)))
+    return {"fov_range": (max(1, round(fov) - 2), min(179, round(fov) + 2))}
+
+
+def _navigator(input: Input) -> Navigator:
+    return Navigator(input.sky, **navigator_options(input))
 
 
 def run_convergence(input: Input, frames: FrameStore | None = None) -> tuple[Mapping[str, object], ...]:
@@ -207,7 +213,7 @@ def run_convergence(input: Input, frames: FrameStore | None = None) -> tuple[Map
     location = _convergence_location(input)
     navigator = _navigator(input)
     renderer = Renderer(input.sky, input.camera) if frames is None else None
-    actual = input.true_parameters
+    actual = for_repetition(input.true_parameters, 0)
     run_seed = _run_seed(input, "convergence", location, _CONVERGENCE_AZIMUTH_DEG)
     [(name, planned)] = plan_convergence(input).items()
     sensor = Accelerometer(actual, seed=run_seed)
@@ -295,7 +301,6 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
     """
 
     _validate_input(input)
-    actual = input.true_parameters
     results = []
     updates = []
     timings = []
@@ -305,7 +310,9 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
     navigator = _navigator(input)
     renderer = Renderer(input.sky, input.camera) if frames is None else None
 
+    options = navigator_options(input)
     for repetition in range(input.repetitions):
+        actual = for_repetition(input.true_parameters, repetition)
         for location in input.locations:
             estimates = []
             for initial_azimuth in _INITIAL_AZIMUTHS_DEG:
@@ -331,17 +338,15 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
                 rejected_observations = 0
 
                 name = _frame_run_name(location, initial_azimuth)
-                images = frame_images(frames, renderer, name, planned[name], input.camera_to_body)
-                for observation, (frame, (image, read_ms)) in enumerate(zip(planned[name], timed(images))):
+                solved = frame_attitudes(frames, renderer, navigator, options, name, planned[name],
+                                         input.camera_to_body)
+                for observation, (frame, (reference_attitude, timing)) in enumerate(zip(planned[name], solved)):
                     time_s = observation * exposure_s
                     roll, elevation, azimuth = frame.roll_deg, frame.pitch_deg, frame.yaw_deg
                     reading = sensor.measure(frame.attitude)
 
-                    reference_attitude = solve_body_attitude(
-                        navigator, input.camera_to_body, location, frame.timestamp, image,
-                    )
                     accepted = reference_attitude is not None
-                    timings.append(frame_timing("accelerometer", name, observation, read_ms, navigator, accepted))
+                    timings.append(frame_timing("accelerometer", name, observation, timing, accepted))
                     elapsed = time_s + exposure_s
 
                     if accepted:
@@ -423,7 +428,7 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
                             calibration.fit.count,
                         )
                         break
-                images.close()
+                solved.close()
 
                 initialized = calibration.initialized and estimate is not None
                 errors = _parameter_errors(

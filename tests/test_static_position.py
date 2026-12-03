@@ -5,6 +5,7 @@ from unittest.mock import patch
 import numpy as np
 
 from common import Config, Observer, Sky
+from experiments import frames as frames_module
 from experiments import static_position
 from experiments.common import Location, body_from_camera_observer, body_from_ned
 from imu import AccelerometerParameters
@@ -311,7 +312,7 @@ class StaticPositionTests(unittest.TestCase):
             patch.object(static_position, "Renderer", FakeRenderer),
             patch.object(static_position, "Navigator", FakeNavigator),
             patch.object(
-                static_position,
+                frames_module,
                 "solve_body_attitude",
                 side_effect=solve,
             ),
@@ -422,7 +423,7 @@ class StaticPositionTests(unittest.TestCase):
             patch.object(static_position, "Renderer", FakeRenderer),
             patch.object(static_position, "Navigator", FakeNavigator),
             patch.object(
-                static_position,
+                frames_module,
                 "solve_body_attitude",
                 side_effect=solve,
             ),

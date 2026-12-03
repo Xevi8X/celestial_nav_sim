@@ -7,15 +7,25 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import numpy as np
+from matplotlib.figure import Figure
 from scipy import stats
 
 from imu import AccelerometerParameters, MagnetometerParameters
 
 from .common import assembly_rotation
-from .reporting import write_records_csv
+from .reporting import (
+    _HATCHES,
+    _add_grid,
+    _direction_label,
+    _legend_below,
+    _magnetometer_procedure_key,
+    _magnetometer_procedure_label,
+    _save_vector_eps,
+    write_records_csv,
+)
 
 
-__all__ = ["draw_sensor_parameters", "report_monte_carlo", "summarize"]
+__all__ = ["draw_sensor_parameters", "plot_monte_carlo", "report_monte_carlo", "summarize"]
 
 # Normal draws (sigma = half the limit) clipped to the allowed ranges. Accelerometer:
 # misalignment up to 3 deg per axis, scale up to 5 %, bias magnitude up to 0.2 m/s^2,
@@ -81,6 +91,121 @@ def _metric_rows(seasons: Mapping[int, Mapping[str, object]]):
             yield season, row["location"], "position complete", float(row["status"] == "complete")
 
 
+def _distribution_bars(axis, groups, offsets, width, hatch, label=None):
+    """Bar to the 95th percentile, black diamond at the mean, dots for the values above it."""
+    for index, (values, offset) in enumerate(zip(groups, offsets)):
+        x = np.array([v for v in values if v is not None and np.isfinite(v)], dtype=float)
+        if not x.size:
+            continue
+        p95 = np.percentile(x, 95)
+        axis.bar(offset, p95, width=width, color="white", hatch=hatch, edgecolor="black", linewidth=0.8,
+                 label=label if index == 0 else None)
+        outliers = x[x > p95]
+        jitter = np.random.default_rng(index).uniform(-0.3, 0.3, outliers.size) * width
+        axis.scatter(offset + jitter, outliers, s=1.5, color="0.45", linewidths=0, rasterized=True)
+        axis.scatter([offset], [x.mean()], marker="D", s=14, color="black", zorder=3)
+
+
+def _legend_entries(axis):
+    axis.scatter([], [], marker="D", s=14, color="black", label="Mean")
+    axis.scatter([], [], s=6, color="0.45", label="Above 95th pct.")
+
+
+def _rows(seasons, key):
+    return [row for outputs in seasons.values() for row in outputs[key].results]
+
+
+def _locations(rows):
+    return list(dict.fromkeys(row["location"] for row in rows))
+
+
+def plot_monte_carlo(seasons: Mapping[int, Mapping[str, object]], destination: Path) -> tuple[Path, ...]:
+    """Article figures from all Monte Carlo trials: accelerometer, magnetometer, position."""
+    destination = Path(destination)
+    paths = []
+
+    rows = _rows(seasons, "accelerometer")
+    locations = _locations(rows)
+    azimuths = sorted({row["azimuth_deg"] for row in rows})
+    figure = Figure(figsize=(7.2, 5.4), constrained_layout=True)
+    axes = figure.subplots(2, 2).ravel()
+    width = 0.8 / len(azimuths)
+    for axis, (field, label) in zip(axes, (("rotation_error_deg", "Rotation error (deg)"),
+                                           ("scale_rmse", "Scale-factor RMSE (-)"),
+                                           ("bias_error_mps2", "Bias error (m/s²)"),
+                                           ("accepted_observations", "Samples used"))):
+        for index, azimuth in enumerate(azimuths):
+            groups = [[row[field] for row in rows if row["location"] == location and row["azimuth_deg"] == azimuth]
+                      for location in locations]
+            offsets = np.arange(len(locations)) - 0.4 + width / 2 + index * width
+            _distribution_bars(axis, groups, offsets, width, _HATCHES[index % len(_HATCHES)],
+                               _direction_label(azimuth))
+        axis.set_ylabel(label)
+        axis.set_ylim(bottom=0)
+        axis.set_xticks(np.arange(len(locations)), locations)
+        axis.tick_params(axis="x", labelrotation=20, labelsize=8)
+        _add_grid(axis)
+    _legend_entries(axes[0])
+    _legend_below(figure, axes[0], title="Initial direction")
+    paths.append(_save_vector_eps(figure, destination / "accelerometer_monte_carlo.eps"))
+
+    rows = _rows(seasons, "magnetometer")
+    locations = _locations(rows)
+    procedures = sorted({row["procedure"] for row in rows}, key=_magnetometer_procedure_key)
+    figure = Figure(figsize=(3.5, 3.4), constrained_layout=True)
+    axis = figure.subplots()
+    width = 0.8 / len(procedures)
+    for index, procedure in enumerate(procedures):
+        groups = [[row["heading_error_deg"] for row in rows if row["location"] == location
+                   and row["procedure"] == procedure] for location in locations]
+        offsets = np.arange(len(locations)) - 0.4 + width / 2 + index * width
+        _distribution_bars(axis, groups, offsets, width, _HATCHES[index % len(_HATCHES)],
+                           _magnetometer_procedure_label(procedure))
+    axis.set_yscale("log")  # uncalibrated ~10 deg, calibrated ~0.1 deg
+    axis.set_ylabel("Mean heading error (deg)")
+    axis.set_xticks(np.arange(len(locations)), locations)
+    axis.tick_params(axis="x", labelrotation=20, labelsize=8)
+    _add_grid(axis)
+    _legend_entries(axis)
+    figure.legend(*axis.get_legend_handles_labels(), loc="outside lower center", ncols=3, fontsize=8)
+    paths.append(_save_vector_eps(figure, destination / "magnetometer_heading_monte_carlo.eps"))
+
+    complete = [row for row in rows if row["rotation_error_deg"] is not None]
+    figure = Figure(figsize=(3.5, 6.2), constrained_layout=True)
+    axes = figure.subplots(3, 1, sharex=True)
+    for axis, (field, label) in zip(axes, (("rotation_error_deg", "Rotation error (deg)"),
+                                           ("scale_rmse", "Scale-factor RMSE (-)"),
+                                           ("bias_error_ut", "Bias error (µT)"))):
+        groups = [[row[field] for row in complete if row["location"] == location] for location in locations]
+        _distribution_bars(axis, groups, np.arange(len(locations)), 0.7, "...")
+        axis.set_ylabel(label)
+        axis.set_ylim(bottom=0)
+        _add_grid(axis)
+    axes[-1].set_xticks(np.arange(len(locations)), locations)
+    axes[-1].tick_params(axis="x", labelrotation=20, labelsize=8)
+    paths.append(_save_vector_eps(figure, destination / "magnetometer_parameters_monte_carlo.eps"))
+
+    rows = _rows(seasons, "position")
+    locations = _locations(rows)
+    figure = Figure(figsize=(3.5, 6.2), constrained_layout=True)
+    axes = figure.subplots(2, 1)
+    for axis, field, title in ((axes[0], "individual_image_mean_error_m", "Mean individual-image error"),
+                               (axes[1], "four_pose_error_m", "Combined accepted-sample error")):
+        groups = [[None if row[field] is None else row[field] / 1e3 for row in rows if row["location"] == location]
+                  for location in locations]
+        _distribution_bars(axis, groups, np.arange(len(locations)), 0.7, "...")
+        axis.set_title(title)
+        axis.set_ylabel("Position error (km)")
+        axis.set_ylim(bottom=0)
+        axis.set_xticks(np.arange(len(locations)), locations)
+        axis.tick_params(axis="x", labelrotation=20, labelsize=8)
+        _add_grid(axis)
+    _legend_entries(axes[1])
+    _legend_below(figure, axes[1])
+    paths.append(_save_vector_eps(figure, destination / "position_monte_carlo.eps"))
+    return tuple(paths)
+
+
 def report_monte_carlo(seasons: Mapping[int, Mapping[str, object]], destination: Path) -> tuple[Path, ...]:
     """Raw per-repetition records and summary.csv (per location and season, and pooled)."""
     destination = Path(destination)
@@ -102,4 +227,5 @@ def report_monte_carlo(seasons: Mapping[int, Mapping[str, object]], destination:
                     "median", "p95", "max"),
         sort_by=("metric", "season_month", "location"),
     ))
+    paths.extend(plot_monte_carlo(seasons, destination))
     return tuple(paths)

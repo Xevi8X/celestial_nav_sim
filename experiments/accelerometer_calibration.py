@@ -183,7 +183,8 @@ def plan(input: Input) -> dict[str, tuple[PlannedFrame, ...]]:
 
 
 def _frame_run_name(location: Location, azimuth) -> str:
-    return FrameStore.location_run_name("accelerometer", location, f"{azimuth:g}")
+    label = f"{azimuth:g}" if isinstance(azimuth, (int, float)) else str(azimuth)  # or a run label
+    return FrameStore.location_run_name("accelerometer", location, label)
 
 
 def _convergence_location(input: Input) -> Location:

@@ -595,7 +595,7 @@ def plot_magnetometer_results(
     vector_error_field: str = "vector_error_ut",
     heading_error_field: str = "heading_error_deg",
 ) -> Path:
-    """Plot mean heading errors, capping the displayed range at 2 degrees.
+    """Plot mean heading errors, capping the displayed range at 0.5 degrees.
 
     Values above the cap retain their numeric value in an annotation so that
     the uncalibrated result does not obscure the calibrated procedures.

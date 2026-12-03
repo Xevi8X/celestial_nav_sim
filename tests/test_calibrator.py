@@ -240,11 +240,8 @@ class ImagePropertiesStepTests(unittest.TestCase):
         self.assertEqual(camera.image_model.read_noise, 0.0)
         np.testing.assert_array_equal(context.native_data, data)
         np.testing.assert_array_equal(context.image_data, data.astype(float))
-        self.assertEqual(context.navigation_image.mode, "L")
-        np.testing.assert_array_equal(
-            np.asarray(context.navigation_image),
-            (data / 257).astype(np.uint8),
-        )
+        # tetra3 gets the native counts (commit 1329224), not an 8-bit copy.
+        np.testing.assert_array_equal(np.asarray(context.navigation_image), data)
         self.assertEqual(
             observer.time,
             UTC_TIME + datetime.timedelta(seconds=0.25),

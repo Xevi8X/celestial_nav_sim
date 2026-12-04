@@ -16,7 +16,6 @@ from .common import assembly_rotation
 from .reporting import (
     _HATCHES,
     _add_grid,
-    _direction_label,
     _legend_below,
     _magnetometer_procedure_key,
     _magnetometer_procedure_label,
@@ -91,24 +90,24 @@ def _metric_rows(seasons: Mapping[int, Mapping[str, object]]):
             yield season, row["location"], "position complete", float(row["status"] == "complete")
 
 
-def _distribution_bars(axis, groups, offsets, width, hatch, label=None):
-    """Bar to the 95th percentile, black diamond at the mean, dots for the values above it."""
+def _distribution_bars(axis, groups, offsets, width, hatch, color="C0", label=None):
+    """Bar from the 5th to the 95th percentile, black line at the median, marker at the maximum."""
     for index, (values, offset) in enumerate(zip(groups, offsets)):
         x = np.array([v for v in values if v is not None and np.isfinite(v)], dtype=float)
         if not x.size:
             continue
-        p95 = np.percentile(x, 95)
-        axis.bar(offset, p95, width=width, color="white", hatch=hatch, edgecolor="black", linewidth=0.8,
-                 label=label if index == 0 else None)
-        outliers = x[x > p95]
-        jitter = np.random.default_rng(index).uniform(-0.3, 0.3, outliers.size) * width
-        axis.scatter(offset + jitter, outliers, s=1.5, color="0.45", linewidths=0, rasterized=True)
-        axis.scatter([offset], [x.mean()], marker="D", s=14, color="black", zorder=3)
+        p5, median, p95 = np.percentile(x, (5, 50, 95))
+        axis.bar(offset, p95 - p5, bottom=p5, width=width, color=color, hatch=hatch, edgecolor="black",
+                 linewidth=0.8, label=label if index == 0 else None)
+        axis.hlines(median, offset - width / 2, offset + width / 2, color="black", linewidth=1.6, zorder=3)
+        axis.scatter([offset], [x.max()], marker="o", s=12, facecolors="none", edgecolors="black",
+                     linewidths=0.8, zorder=3)
 
 
 def _legend_entries(axis):
-    axis.scatter([], [], marker="D", s=14, color="black", label="Mean")
-    axis.scatter([], [], s=6, color="0.45", label="Above 95th pct.")
+    axis.plot([], [], color="black", linewidth=1.6, label="Median")
+    axis.scatter([], [], marker="o", s=12, facecolors="none", edgecolors="black", linewidths=0.8,
+                 label="Maximum")
 
 
 def _rows(seasons, key):
@@ -126,27 +125,21 @@ def plot_monte_carlo(seasons: Mapping[int, Mapping[str, object]], destination: P
 
     rows = _rows(seasons, "accelerometer")
     locations = _locations(rows)
-    azimuths = sorted({row["azimuth_deg"] for row in rows})
     figure = Figure(figsize=(7.2, 5.4), constrained_layout=True)
     axes = figure.subplots(2, 2).ravel()
-    width = 0.8 / len(azimuths)
     for axis, (field, label) in zip(axes, (("rotation_error_deg", "Rotation error (deg)"),
                                            ("scale_rmse", "Scale-factor RMSE (-)"),
                                            ("bias_error_mps2", "Bias error (m/s²)"),
                                            ("accepted_observations", "Samples used"))):
-        for index, azimuth in enumerate(azimuths):
-            groups = [[row[field] for row in rows if row["location"] == location and row["azimuth_deg"] == azimuth]
-                      for location in locations]
-            offsets = np.arange(len(locations)) - 0.4 + width / 2 + index * width
-            _distribution_bars(axis, groups, offsets, width, _HATCHES[index % len(_HATCHES)],
-                               _direction_label(azimuth))
+        groups = [[row[field] for row in rows if row["location"] == location] for location in locations]
+        _distribution_bars(axis, groups, np.arange(len(locations)), 0.7, "...")
         axis.set_ylabel(label)
         axis.set_ylim(bottom=0)
         axis.set_xticks(np.arange(len(locations)), locations)
         axis.tick_params(axis="x", labelrotation=20, labelsize=8)
         _add_grid(axis)
     _legend_entries(axes[0])
-    _legend_below(figure, axes[0], title="Initial direction")
+    figure.legend(*axes[0].get_legend_handles_labels(), loc="outside lower center", ncols=2)
     paths.append(_save_vector_eps(figure, destination / "accelerometer_monte_carlo.eps"))
 
     rows = _rows(seasons, "magnetometer")
@@ -159,9 +152,10 @@ def plot_monte_carlo(seasons: Mapping[int, Mapping[str, object]], destination: P
         groups = [[row["heading_error_deg"] for row in rows if row["location"] == location
                    and row["procedure"] == procedure] for location in locations]
         offsets = np.arange(len(locations)) - 0.4 + width / 2 + index * width
-        _distribution_bars(axis, groups, offsets, width, _HATCHES[index % len(_HATCHES)],
+        _distribution_bars(axis, groups, offsets, width, _HATCHES[index % len(_HATCHES)], f"C{index}",
                            _magnetometer_procedure_label(procedure))
     axis.set_yscale("log")  # uncalibrated ~10 deg, calibrated ~0.1 deg
+    axis.use_sticky_edges = False  # bars start at the 5th percentile: keep a margin below the lowest one
     axis.set_ylabel("Mean heading error (deg)")
     axis.set_xticks(np.arange(len(locations)), locations)
     axis.tick_params(axis="x", labelrotation=20, labelsize=8)
@@ -181,6 +175,8 @@ def plot_monte_carlo(seasons: Mapping[int, Mapping[str, object]], destination: P
         axis.set_ylabel(label)
         axis.set_ylim(bottom=0)
         _add_grid(axis)
+    _legend_entries(axes[0])
+    figure.legend(*axes[0].get_legend_handles_labels(), loc="outside lower center", ncols=2, fontsize=8)
     axes[-1].set_xticks(np.arange(len(locations)), locations)
     axes[-1].tick_params(axis="x", labelrotation=20, labelsize=8)
     paths.append(_save_vector_eps(figure, destination / "magnetometer_parameters_monte_carlo.eps"))

@@ -46,7 +46,9 @@ _MATRIX_STANDARD_ERROR_LIMIT = 0.004
 _BIAS_STANDARD_ERROR_LIMIT_MPS2 = 0.05
 _MAXIMUM_CONDITION_NUMBER = np.inf
 _CONSECUTIVE_UPDATES = 3
-_MAXIMUM_OBSERVATIONS = 1000
+_PLANNED_OBSERVATIONS = 1000  # rendered frames per run (20 maneuver periods)
+# Observation limit: the periodic maneuver is replayed from the rendered frames beyond 1000 (as in Fig. 6).
+_MAXIMUM_OBSERVATIONS = 3000
 _CONVERGENCE_LOCATION = "Warsaw"
 _CONVERGENCE_AZIMUTH_DEG = 0.0
 _CONVERGENCE_ACCEPTED_SAMPLES = 20000  # the figure shows the first 800
@@ -191,7 +193,7 @@ def plan(input: Input) -> dict[str, tuple[PlannedFrame, ...]]:
     """Every frame the calibration runs may use (up to the observation limit)."""
 
     return {
-        _frame_run_name(location, azimuth): _maneuver_frames(input, location, azimuth, azimuth, _MAXIMUM_OBSERVATIONS)
+        _frame_run_name(location, azimuth): _maneuver_frames(input, location, azimuth, azimuth, _PLANNED_OBSERVATIONS)
         for location in input.locations
         for azimuth in _INITIAL_AZIMUTHS_DEG
     }
@@ -351,7 +353,11 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
                 name = _frame_run_name(location, initial_azimuth)
                 solved = frame_attitudes(frames, renderer, navigator, options, name, planned[name],
                                          input.camera_to_body)
-                for observation, (frame, (reference_attitude, timing)) in enumerate(zip(planned[name], solved)):
+                cycle = []  # (frame, solution) of the rendered period, replayed after the last frame
+                for observation in range(_MAXIMUM_OBSERVATIONS):
+                    if observation < len(planned[name]):
+                        cycle.append((planned[name][observation], next(solved)))
+                    frame, (reference_attitude, timing) = cycle[observation % len(cycle)]
                     time_s = observation * exposure_s
                     roll, elevation, azimuth = frame.roll_deg, frame.pitch_deg, frame.yaw_deg
                     reading = sensor.measure(frame.attitude)

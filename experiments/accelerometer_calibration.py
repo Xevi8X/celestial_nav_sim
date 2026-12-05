@@ -49,7 +49,7 @@ _CONSECUTIVE_UPDATES = 3
 _MAXIMUM_OBSERVATIONS = 1000
 _CONVERGENCE_LOCATION = "Warsaw"
 _CONVERGENCE_AZIMUTH_DEG = 0.0
-_CONVERGENCE_ACCEPTED_SAMPLES = 20000  # the figure shows the first 500
+_CONVERGENCE_ACCEPTED_SAMPLES = 20000  # the figure shows the first 800
 # Excitation study (Fig. 6): camera elevation from 30 deg (clear of the horizon) up to
 # 60 or 90 deg, for two roll amplitudes that are easy to fly (15 and 30 deg). The maneuver is periodic, so one period
 # is rendered and solved and then replayed until 20000 samples are accepted.

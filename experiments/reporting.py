@@ -546,21 +546,45 @@ def plot_accelerometer_convergence(
     axes = np.asarray(
         figure.subplots(len(metrics), 1, squeeze=False, sharex=True)
     )[:, 0]
+    # Excitation variants (roll amplitude x camera-elevation range): colour = elevation
+    # range, line style = roll; a marker shows where the stopping criterion was met.
+    variants = list(dict.fromkeys(
+        (row.get("roll_amplitude_deg"), row.get("elevation_min_deg"), row.get("elevation_max_deg"))
+        for row in rows
+    ))
+    rolls = list(dict.fromkeys(v[0] for v in variants))
+    elevations = list(dict.fromkeys(v[1:] for v in variants))
     for axis, (field, label) in zip(axes, metrics.items()):
-        selected = [
-            row
-            for row in rows
-            if _finite_number(row.get(field)) is not None
-        ]
-        axis.plot(
-            [float(row[sample_field]) for row in selected],
-            [float(row[field]) for row in selected],
-            color="C0",
-        )
+        for variant in variants:
+            selected = [
+                row
+                for row in rows
+                if (row.get("roll_amplitude_deg"), row.get("elevation_min_deg"),
+                    row.get("elevation_max_deg")) == variant
+                and _finite_number(row.get(field)) is not None
+            ]
+            color = f"C{elevations.index(variant[1:])}"
+            style = _LINE_STYLES[rolls.index(variant[0]) % len(_LINE_STYLES)]
+            label_text = None
+            if variant[0] is not None:
+                label_text = (f"roll ±{variant[0]:g}°, pitch {variant[1]:g}–{variant[2]:g}°")
+            axis.plot(
+                [float(row[sample_field]) for row in selected],
+                [float(row[field]) for row in selected],
+                color=color, linestyle=style, linewidth=1.0, label=label_text,
+            )
+            stop = next((row for row in selected if row.get("converged")), None)
+            if stop is not None:
+                axis.plot([float(stop[sample_field])], [float(stop[field])], marker="o", markersize=4,
+                          color=color, markeredgecolor="black", markeredgewidth=0.6, linestyle="none")
         axis.set_yscale("log")
         axis.set_ylabel(label)
         _add_grid(axis)
     axes[-1].set_xlabel("Accepted samples")
+    if variants[0][0] is not None:
+        axes[0].plot([], [], marker="o", markersize=4, color="white", markeredgecolor="black",
+                     markeredgewidth=0.6, linestyle="none", label="Stop criterion met")
+        figure.legend(*axes[0].get_legend_handles_labels(), loc="outside lower center", ncols=2, fontsize=7)
     return _save_vector_eps(figure, path)
 
 

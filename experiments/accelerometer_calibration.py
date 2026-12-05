@@ -39,7 +39,7 @@ _PATTERN_PERIOD_S = 10.0
 _AZIMUTH_AMPLITUDE_DEG = 15.0
 _ELEVATION_CENTER_DEG = 50.0
 _ELEVATION_AMPLITUDE_DEG = 30.0
-_ROLL_AMPLITUDE_DEG = 45.0
+_ROLL_AMPLITUDE_DEG = 30.0  # operational limit (Section VI); was 45
 # Stop when the standard errors sigma*sqrt(P_jj) of the matrix coefficients (~0.23 deg, 0.4 %)
 # and of the offset are below target, so noisier sensors collect more samples.
 _MATRIX_STANDARD_ERROR_LIMIT = 0.004

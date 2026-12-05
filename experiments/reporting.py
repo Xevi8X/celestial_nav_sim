@@ -513,7 +513,7 @@ def plot_accelerometer_convergence(
     *,
     sample_field: str = "accepted_observations",
     error_fields: Mapping[str, str] | None = None,
-    maximum_samples: float | None = 600,
+    maximum_samples: float | None = 500,
     limits: Mapping[str, float] | None = None,
 ) -> Path:
     """Plot parameter-error convergence against accepted samples.
@@ -578,7 +578,8 @@ def plot_accelerometer_convergence(
             label_text = None
             if variant[0] is not None:
                 stopped = f"{int(selected[-1][sample_field])}" if stop is not None else "–"
-                label_text = f"±{variant[0]:g}°, {variant[1]:g}–{variant[2]:g}°: {stopped}"
+                pitch = f"{variant[1]:g}–{variant[2]:g}°"
+                label_text = f"{f'±{variant[0]:g}°':>5}  {pitch:>7}  {stopped:>5}"
             axis.plot(
                 [float(row[sample_field]) for row in selected],
                 [float(row[field]) for row in selected],
@@ -594,10 +595,11 @@ def plot_accelerometer_convergence(
         axes[-1].set_xlim(0, maximum_samples)
     axes[-1].set_xlabel("Accepted samples")
     if variants[0][0] is not None:
-        handles, labels = axes[0].get_legend_handles_labels()
-        figure.legend(handles, labels, loc="outside lower center", ncols=len(handles), fontsize=6,
-                      handlelength=1.6, columnspacing=0.8, handletextpad=0.4,
-                      title="Roll, pitch: stop sample", title_fontsize=6)
+        # one column laid out as a table: fixed-width font, header as the title
+        header = f"{'Roll':>5}  {'Pitch':>7}  {'Stop':>5}"
+        figure.legend(*axes[0].get_legend_handles_labels(), loc="outside lower center", ncols=1,
+                      prop={"family": "monospace", "size": 7}, handlelength=2.0, alignment="right",
+                      title=header, title_fontproperties={"family": "monospace", "size": 7})
     return _save_vector_eps(figure, path)
 
 

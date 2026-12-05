@@ -559,6 +559,8 @@ def plot_accelerometer_convergence(
         (row.get("roll_amplitude_deg"), row.get("elevation_min_deg"), row.get("elevation_max_deg"))
         for row in rows
     ))
+    if variants[0][0] is not None:
+        variants.sort(key=lambda v: (v[2], v[1], v[0]))  # by pitch range, then roll
     for axis, (field, label) in zip(axes, metrics.items()):
         for variant in variants:
             selected = [
@@ -574,9 +576,11 @@ def plot_accelerometer_convergence(
                 selected = selected[:stop + 1]
             label_text = None
             if variant[0] is not None:
-                stopped = f"{int(selected[-1][sample_field])}" if stop is not None else "–"
+                last = selected[-1]
+                samples = f"{int(last[sample_field])}" if stop is not None else "–"
+                minutes = f"{last['elapsed_s'] / 60:.1f} min" if stop is not None and "elapsed_s" in last else "–"
                 pitch = f"{variant[1]:g}–{variant[2]:g}°"
-                label_text = f"{f'±{variant[0]:g}°':>5}  {pitch:>7}  {stopped:>5}"
+                label_text = f"{pitch:>7}  {f'±{variant[0]:g}°':>5}  {samples:>12}  {minutes:>8}"
             axis.plot(
                 [float(row[sample_field]) for row in selected],
                 [float(row[field]) for row in selected],
@@ -593,7 +597,7 @@ def plot_accelerometer_convergence(
     axes[-1].set_xlabel("Accepted samples")
     if variants[0][0] is not None:
         # one column laid out as a table: fixed-width font, header as the title
-        header = f"{'Roll':>5}  {'Pitch':>7}  {'Stop':>5}"
+        header = f"{'Pitch':>7}  {'Roll':>5}  {'Samples used':>12}  {'Time':>8}"
         figure.legend(*axes[0].get_legend_handles_labels(), loc="outside lower center", ncols=1,
                       prop={"family": "monospace", "size": 9}, handlelength=2.0, alignment="right",
                       title=header, title_fontproperties={"family": "monospace", "size": 9})

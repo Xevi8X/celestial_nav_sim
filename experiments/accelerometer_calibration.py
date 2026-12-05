@@ -51,10 +51,10 @@ _CONVERGENCE_LOCATION = "Warsaw"
 _CONVERGENCE_AZIMUTH_DEG = 0.0
 _CONVERGENCE_ACCEPTED_SAMPLES = 20000  # the figure shows the first 500
 # Excitation study (Fig. 6): camera elevation from 30 deg (clear of the horizon) up to
-# 60, 75 or 90 deg, for two roll amplitudes that are easy to fly (15 and 30 deg). The maneuver is periodic, so one period
+# 60 or 90 deg, for two roll amplitudes that are easy to fly (15 and 30 deg). The maneuver is periodic, so one period
 # is rendered and solved and then replayed until 20000 samples are accepted.
 _CONVERGENCE_ELEVATION_MIN_DEG = 30.0
-_CONVERGENCE_ELEVATION_MAX_DEG = (60.0, 75.0, 90.0)
+_CONVERGENCE_ELEVATION_MAX_DEG = (60.0, 90.0)
 _CONVERGENCE_ROLL_AMPLITUDES_DEG = (15.0, 30.0)
 # Mid-range sensor: half of every Monte Carlo limit (3 deg, 5 %, 0.2 m/s^2, 0.1 m/s^2).
 _CONVERGENCE_PARAMETERS = AccelerometerParameters(
@@ -211,7 +211,7 @@ def _convergence_location(input: Input) -> Location:
 
 def _convergence_variants():
     return tuple((roll, (_CONVERGENCE_ELEVATION_MIN_DEG, high))
-                 for roll in _CONVERGENCE_ROLL_AMPLITUDES_DEG for high in _CONVERGENCE_ELEVATION_MAX_DEG)
+                 for high in _CONVERGENCE_ELEVATION_MAX_DEG for roll in _CONVERGENCE_ROLL_AMPLITUDES_DEG)
 
 
 def _convergence_run_name(location: Location, roll: float, elevation_range) -> str:

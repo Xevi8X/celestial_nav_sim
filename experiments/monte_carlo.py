@@ -147,15 +147,30 @@ def plot_monte_carlo(seasons: Mapping[int, Mapping[str, object]], destination: P
     procedures = sorted({row["procedure"] for row in rows}, key=_magnetometer_procedure_key)
     figure = Figure(figsize=(3.5, 3.4), constrained_layout=True)
     axis = figure.subplots()
-    width = 0.8 / len(procedures)
+    # Only the calibrated procedures are drawn (~0.1 deg); the uncalibrated mean (~10 deg) is an arrow label.
+    uncalibrated = [p for p in procedures if _magnetometer_procedure_key(p)[0] == 0]
+    calibrated = [p for p in procedures if p not in uncalibrated]
+    width = 0.8 / len(calibrated)
     for index, procedure in enumerate(procedures):
+        if procedure in uncalibrated:
+            continue
+        position = calibrated.index(procedure)
         groups = [[row["heading_error_deg"] for row in rows if row["location"] == location
                    and row["procedure"] == procedure] for location in locations]
-        offsets = np.arange(len(locations)) - 0.4 + width / 2 + index * width
+        offsets = np.arange(len(locations)) - 0.4 + width / 2 + position * width
         _distribution_bars(axis, groups, offsets, width, _HATCHES[index % len(_HATCHES)], f"C{index}",
                            _magnetometer_procedure_label(procedure))
-    axis.set_yscale("log")  # uncalibrated ~10 deg, calibrated ~0.1 deg
-    axis.use_sticky_edges = False  # bars start at the 5th percentile: keep a margin below the lowest one
+    top = axis.get_ylim()[1] * 1.25
+    axis.set_ylim(0, top)
+    for position, location in enumerate(locations):
+        values = [row["heading_error_deg"] for row in rows if row["location"] == location
+                  and row["procedure"] in uncalibrated and row["heading_error_deg"] is not None]
+        if values:
+            axis.annotate(f"{np.mean(values):.1f}°", xy=(position, top), xytext=(position, top * 0.86),
+                          ha="center", va="center", fontsize=8, bbox={"facecolor": "white", "edgecolor": "none", "pad": 1.0},
+                          arrowprops={"arrowstyle": "->", "color": "C0", "linewidth": 1.0})
+    if uncalibrated:
+        axis.plot([], [], color="C0", marker=r"$\uparrow$", linestyle="none", label="Uncalibrated mean")
     axis.set_ylabel("Mean heading error (deg)")
     axis.set_xticks(np.arange(len(locations)), locations)
     axis.tick_params(axis="x", labelrotation=20, labelsize=8)

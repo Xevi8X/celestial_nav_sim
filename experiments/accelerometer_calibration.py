@@ -49,13 +49,13 @@ _CONSECUTIVE_UPDATES = 3
 _MAXIMUM_OBSERVATIONS = 1000
 _CONVERGENCE_LOCATION = "Warsaw"
 _CONVERGENCE_AZIMUTH_DEG = 0.0
-_CONVERGENCE_ACCEPTED_SAMPLES = 10000  # the figure shows the first 1000
+_CONVERGENCE_ACCEPTED_SAMPLES = 20000  # the figure shows the first 500
 # Excitation study (Fig. 6): camera elevation from 30 deg (clear of the horizon) up to
-# 60 or 75 deg, for two roll amplitudes. The maneuver is periodic, so one period
-# is rendered and solved and then replayed until 10000 samples are accepted.
+# 60, 75 or 90 deg, for two roll amplitudes that are easy to fly (15 and 30 deg). The maneuver is periodic, so one period
+# is rendered and solved and then replayed until 20000 samples are accepted.
 _CONVERGENCE_ELEVATION_MIN_DEG = 30.0
-_CONVERGENCE_ELEVATION_MAX_DEG = (60.0, 75.0)
-_CONVERGENCE_ROLL_AMPLITUDES_DEG = (20.0, 45.0)
+_CONVERGENCE_ELEVATION_MAX_DEG = (60.0, 75.0, 90.0)
+_CONVERGENCE_ROLL_AMPLITUDES_DEG = (15.0, 30.0)
 # Mid-range sensor: half of every Monte Carlo limit (3 deg, 5 %, 0.2 m/s^2, 0.1 m/s^2).
 _CONVERGENCE_PARAMETERS = AccelerometerParameters(
     assembly_matrix=assembly_rotation((1.5, -1.5, 1.5)),
@@ -248,7 +248,7 @@ def _navigator(input: Input) -> Navigator:
 
 
 def run_convergence(input: Input, frames: FrameStore | None = None) -> tuple[Mapping[str, object], ...]:
-    """Error traces up to 10000 accepted samples for each excitation variant (Fig. 6).
+    """Error traces up to 20000 accepted samples for each excitation variant (Fig. 6).
 
     The mid-range sensor is used for every variant. One maneuver period is solved once
     and replayed; every replay gets new accelerometer noise.

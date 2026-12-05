@@ -513,7 +513,7 @@ def plot_accelerometer_convergence(
     *,
     sample_field: str = "accepted_observations",
     error_fields: Mapping[str, str] | None = None,
-    maximum_samples: float | None = 1000,
+    maximum_samples: float | None = 600,
     limits: Mapping[str, float] | None = None,
 ) -> Path:
     """Plot parameter-error convergence against accepted samples.
@@ -594,8 +594,10 @@ def plot_accelerometer_convergence(
         axes[-1].set_xlim(0, maximum_samples)
     axes[-1].set_xlabel("Accepted samples")
     if variants[0][0] is not None:
-        figure.legend(*axes[0].get_legend_handles_labels(), loc="outside lower center", ncols=2, fontsize=7,
-                      title="Roll, pitch: stop sample", title_fontsize=7)
+        handles, labels = axes[0].get_legend_handles_labels()
+        figure.legend(handles, labels, loc="outside lower center", ncols=len(handles), fontsize=6,
+                      handlelength=1.6, columnspacing=0.8, handletextpad=0.4,
+                      title="Roll, pitch: stop sample", title_fontsize=6)
     return _save_vector_eps(figure, path)
 
 
@@ -1193,20 +1195,10 @@ def report_accelerometer_calibration(
     ]
     convergence = tuple(getattr(output, "convergence", ()))
     if convergence:
-        from .accelerometer_calibration import (
-            _BIAS_STANDARD_ERROR_LIMIT_MPS2,
-            _MATRIX_STANDARD_ERROR_LIMIT,
-        )
         convergence_eps = plot_accelerometer_convergence(
             convergence,
             destination
             / ARTIFACT_FILENAMES["accelerometer_convergence_figure"],
-            # standard-error targets of the stop rule (matrix limit read as rad / fraction)
-            limits={
-                "rotation_error_deg": math.degrees(_MATRIX_STANDARD_ERROR_LIMIT),
-                "scale_rmse": _MATRIX_STANDARD_ERROR_LIMIT,
-                "bias_error_mps2": _BIAS_STANDARD_ERROR_LIMIT_MPS2,
-            },
         )
         convergence_csv = write_records_csv(
             destination / "raw" / "accelerometer_convergence.csv",

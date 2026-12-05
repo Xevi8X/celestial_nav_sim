@@ -51,11 +51,11 @@ _CONVERGENCE_LOCATION = "Warsaw"
 _CONVERGENCE_AZIMUTH_DEG = 0.0
 _CONVERGENCE_ACCEPTED_SAMPLES = 10000  # the figure shows the first 1000
 # Excitation study (Fig. 6): camera elevation from 30 deg (clear of the horizon) up to
-# 60, 75 or 90 deg, for two roll amplitudes. The maneuver is periodic, so one period
+# 75 or 90 deg, for two roll amplitudes. The maneuver is periodic, so one period
 # is rendered and solved and then replayed until 10000 samples are accepted.
 _CONVERGENCE_ELEVATION_MIN_DEG = 30.0
-_CONVERGENCE_ELEVATION_MAX_DEG = (60.0, 75.0, 90.0)
-_CONVERGENCE_ROLL_AMPLITUDES_DEG = (20.0, 45.0)
+_CONVERGENCE_ELEVATION_MAX_DEG = (75.0, 90.0)
+_CONVERGENCE_ROLL_AMPLITUDES_DEG = (30.0, 45.0)
 # Mid-range sensor: half of every Monte Carlo limit (3 deg, 5 %, 0.2 m/s^2, 0.1 m/s^2).
 _CONVERGENCE_PARAMETERS = AccelerometerParameters(
     assembly_matrix=assembly_rotation((1.5, -1.5, 1.5)),

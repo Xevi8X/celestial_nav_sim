@@ -553,7 +553,8 @@ def plot_accelerometer_convergence(
         figure.subplots(len(metrics), 1, squeeze=False, sharex=True)
     )[:, 0]
     # Excitation variants (roll amplitude x camera-elevation range): colour = elevation
-    # range, line style = roll; a marker shows where the stopping criterion was met.
+    # range, line style = roll; each trace ends where the stopping criterion was met,
+    # and the legend gives that sample count.
     variants = list(dict.fromkeys(
         (row.get("roll_amplitude_deg"), row.get("elevation_min_deg"), row.get("elevation_max_deg"))
         for row in rows
@@ -571,18 +572,18 @@ def plot_accelerometer_convergence(
             ]
             color = f"C{elevations.index(variant[1:])}"
             style = _LINE_STYLES[rolls.index(variant[0]) % len(_LINE_STYLES)]
+            stop = next((index for index, row in enumerate(selected) if row.get("converged")), None)
+            if stop is not None:
+                selected = selected[:stop + 1]
             label_text = None
             if variant[0] is not None:
-                label_text = (f"roll ±{variant[0]:g}°, pitch {variant[1]:g}–{variant[2]:g}°")
+                stopped = f"{int(selected[-1][sample_field])}" if stop is not None else "–"
+                label_text = f"±{variant[0]:g}°, {variant[1]:g}–{variant[2]:g}°: {stopped}"
             axis.plot(
                 [float(row[sample_field]) for row in selected],
                 [float(row[field]) for row in selected],
                 color=color, linestyle=style, linewidth=1.0, label=label_text,
             )
-            stop = next((row for row in selected if row.get("converged")), None)
-            if stop is not None:
-                axis.plot([float(stop[sample_field])], [float(stop[field])], marker="o", markersize=4,
-                          color=color, markeredgecolor="black", markeredgewidth=0.6, linestyle="none")
         if limits and field in limits:
             axis.axhline(limits[field], color="red", linewidth=1.2, zorder=4,
                          label="Stop-criterion limit" if axis is axes[0] else None)
@@ -593,9 +594,8 @@ def plot_accelerometer_convergence(
         axes[-1].set_xlim(0, maximum_samples)
     axes[-1].set_xlabel("Accepted samples")
     if variants[0][0] is not None:
-        axes[0].plot([], [], marker="o", markersize=4, color="white", markeredgecolor="black",
-                     markeredgewidth=0.6, linestyle="none", label="Stop criterion met")
-        figure.legend(*axes[0].get_legend_handles_labels(), loc="outside lower center", ncols=2, fontsize=7)
+        figure.legend(*axes[0].get_legend_handles_labels(), loc="outside lower center", ncols=2, fontsize=7,
+                      title="Roll, pitch: stop sample", title_fontsize=7)
     return _save_vector_eps(figure, path)
 
 

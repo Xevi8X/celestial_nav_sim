@@ -81,8 +81,9 @@ def _metric_rows(seasons: Mapping[int, Mapping[str, object]]):
             yield season, row["location"], "accelerometer converged", float(row["status"] == "converged")
         for row in outputs["magnetometer"].results:
             for metric in ("heading_error_deg", "vector_error_ut", "rotation_error_deg", "scale_rmse",
-                           "bias_error_ut", "accepted_observations"):
-                yield season, row["location"], f"magnetometer {row['procedure']} {metric}", row[metric]
+                           "bias_error_ut", "soft_iron_rmse", "soft_iron_max_error", "hard_iron_error_ut",
+                           "accepted_observations"):
+                yield season, row["location"], f"magnetometer {row['procedure']} {metric}", row.get(metric)
         for row in outputs["position"].results:
             for metric in ("four_pose_error_m", "individual_image_mean_error_m", "accepted_images",
                            "rejected_images"):
@@ -179,13 +180,13 @@ def plot_monte_carlo(seasons: Mapping[int, Mapping[str, object]], destination: P
     figure.legend(*axis.get_legend_handles_labels(), loc="outside lower center", ncols=3, fontsize=8)
     paths.append(_save_vector_eps(figure, destination / "magnetometer_heading_monte_carlo.eps"))
 
+    # Complete pattern only: one-turn parameters are a local model and are not compared with the truth.
     complete = [row for row in rows if row["rotation_error_deg"] is not None]
-    figure = Figure(figsize=(3.5, 6.2), constrained_layout=True)
-    axes = figure.subplots(3, 1, sharex=True)
-    for axis, (field, label) in zip(axes, (("rotation_error_deg", "Rotation error (deg)"),
-                                           ("scale_rmse", "Scale-factor RMSE (-)"),
-                                           ("bias_error_ut", "Bias error (µT)"))):
-        groups = [[row[field] for row in complete if row["location"] == location] for location in locations]
+    figure = Figure(figsize=(3.5, 4.4), constrained_layout=True)
+    axes = figure.subplots(2, 1, sharex=True)
+    for axis, (field, label) in zip(axes, (("soft_iron_rmse", "$T_m$ error, RMS of\nthe elements (-)"),
+                                           ("hard_iron_error_ut", "$\\mathbf{h}_m$ error (µT)"))):
+        groups = [[row.get(field) for row in complete if row["location"] == location] for location in locations]
         _distribution_bars(axis, groups, np.arange(len(locations)), 0.7, "...")
         axis.set_ylabel(label)
         axis.set_ylim(bottom=0)

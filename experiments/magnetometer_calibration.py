@@ -213,6 +213,30 @@ def _parameter_errors(
     }
 
 
+def _iron_errors(actual: MagnetometerParameters, matrix, offset) -> dict[str, float]:
+    """Soft iron as the element errors of T_m (-), hard iron as the norm of the h_m error (uT)."""
+
+    difference = np.asarray(matrix, dtype=float) - actual.transformation_matrix
+    return {
+        "soft_iron_rmse": float(np.sqrt(np.mean(np.square(difference)))),
+        "soft_iron_max_error": float(np.max(np.abs(difference))),
+        "hard_iron_error_ut": float(np.linalg.norm(np.asarray(offset, dtype=float) - actual.offset)),
+    }
+
+
+def _raw_parameters(actual: MagnetometerParameters, field_ned, estimate) -> dict:
+    """True and estimated T_m, h_m (kept so any metric can be recomputed)."""
+
+    return {
+        "true_matrix": actual.transformation_matrix.tolist(),
+        "true_offset_ut": actual.offset.tolist(),
+        "estimated_matrix": None if estimate is None else estimate.transformation_matrix.tolist(),
+        "estimated_offset_ut": None if estimate is None else estimate.offset.tolist(),
+        "estimated_noise_ut": None if estimate is None else np.asarray(estimate.noise_stddev).tolist(),
+        "field_ned_ut": np.asarray(field_ned, dtype=float).tolist(),
+    }
+
+
 def _run_name(location: Location, procedure: str) -> str:
     return FrameStore.location_run_name("magnetometer", location, procedure)
 
@@ -450,6 +474,11 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
                 "rotation_error_deg": None,
                 "scale_rmse": None,
                 "bias_error_ut": None,
+                # initial errors: the uncalibrated sensor is taken as T_m = I, h_m = 0
+                **_iron_errors(actual, np.eye(3), np.zeros(3)),
+                **_raw_parameters(actual, field_ned, None),
+                "condition_number": None,
+                "converged": None,
                 "test_orientation_count": len(uncalibrated_vector_errors),
                 "accepted_observations": None,
                 "rejected_observations": None,
@@ -479,6 +508,14 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
                         actual,
                         calibration.get_parameters(),
                     )
+                estimate = calibration.get_parameters() if calibration.initialized else None
+                # one-turn parameters are a local model (fixed terms absorbed): stored, not compared
+                iron_errors = (
+                    _iron_errors(actual, estimate.transformation_matrix, estimate.offset)
+                    if estimate is not None and not calibration.constrained
+                    else {"soft_iron_rmse": None, "soft_iron_max_error": None, "hard_iron_error_ut": None}
+                )
+                condition_number = calibration.condition_number if estimate is not None else None
                 results.append({
                     "location": location.name,
                     "repetition": repetition,
@@ -486,6 +523,12 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
                     "vector_error_ut": _rms(vector_errors),
                     "heading_error_deg": _mean(heading_errors),
                     **parameter_errors,
+                    **iron_errors,
+                    **_raw_parameters(actual, field_ned, estimate),
+                    "condition_number": (
+                        condition_number if condition_number is not None and np.isfinite(condition_number) else None
+                    ),
+                    "converged": calibration.converged,
                     "test_orientation_count": len(vector_errors),
                     "accepted_observations": accepted_observations,
                     "rejected_observations": rejected_observations,

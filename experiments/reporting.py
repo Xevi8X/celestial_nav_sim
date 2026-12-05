@@ -513,8 +513,14 @@ def plot_accelerometer_convergence(
     *,
     sample_field: str = "accepted_observations",
     error_fields: Mapping[str, str] | None = None,
+    maximum_samples: float | None = 1000,
+    limits: Mapping[str, float] | None = None,
 ) -> Path:
-    """Plot parameter-error convergence against accepted samples."""
+    """Plot parameter-error convergence against accepted samples.
+
+    ``limits`` draws a red line per metric (the stopping-criterion standard-error
+    targets); the x axis is cut at ``maximum_samples``.
+    """
 
     rows = _materialize_records(records)
     if not rows:
@@ -577,9 +583,14 @@ def plot_accelerometer_convergence(
             if stop is not None:
                 axis.plot([float(stop[sample_field])], [float(stop[field])], marker="o", markersize=4,
                           color=color, markeredgecolor="black", markeredgewidth=0.6, linestyle="none")
+        if limits and field in limits:
+            axis.axhline(limits[field], color="red", linewidth=1.2, zorder=4,
+                         label="Stop-criterion limit" if axis is axes[0] else None)
         axis.set_yscale("log")
         axis.set_ylabel(label)
         _add_grid(axis)
+    if maximum_samples is not None:
+        axes[-1].set_xlim(0, maximum_samples)
     axes[-1].set_xlabel("Accepted samples")
     if variants[0][0] is not None:
         axes[0].plot([], [], marker="o", markersize=4, color="white", markeredgecolor="black",
@@ -1182,10 +1193,20 @@ def report_accelerometer_calibration(
     ]
     convergence = tuple(getattr(output, "convergence", ()))
     if convergence:
+        from .accelerometer_calibration import (
+            _BIAS_STANDARD_ERROR_LIMIT_MPS2,
+            _MATRIX_STANDARD_ERROR_LIMIT,
+        )
         convergence_eps = plot_accelerometer_convergence(
             convergence,
             destination
             / ARTIFACT_FILENAMES["accelerometer_convergence_figure"],
+            # standard-error targets of the stop rule (matrix limit read as rad / fraction)
+            limits={
+                "rotation_error_deg": math.degrees(_MATRIX_STANDARD_ERROR_LIMIT),
+                "scale_rmse": _MATRIX_STANDARD_ERROR_LIMIT,
+                "bias_error_mps2": _BIAS_STANDARD_ERROR_LIMIT_MPS2,
+            },
         )
         convergence_csv = write_records_csv(
             destination / "raw" / "accelerometer_convergence.csv",

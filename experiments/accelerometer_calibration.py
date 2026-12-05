@@ -63,7 +63,7 @@ _CONVERGENCE_PARAMETERS = AccelerometerParameters(
     assembly_matrix=assembly_rotation((1.5, -1.5, 1.5)),
     axis_scale=(1.025, 0.975, 1.025),
     bias=0.1 * np.array((1.0, -1.0, 1.0)) / np.sqrt(3.0),
-    noise_stddev=(0.05, 0.05, 0.05),
+    noise_stddev=(0.02, 0.02, 0.02),  # typical (sigma of the Monte Carlo draw)
 )
 
 

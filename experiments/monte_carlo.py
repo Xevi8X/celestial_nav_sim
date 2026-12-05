@@ -33,7 +33,7 @@ __all__ = ["draw_sensor_parameters", "plot_monte_carlo", "report_monte_carlo", "
 _ACC_ANGLE_SIGMA_DEG, _ACC_ANGLE_LIMIT_DEG = 1.5, 3.0
 _ACC_SCALE_SIGMA, _ACC_SCALE_LIMIT = 0.025, 0.05
 _ACC_BIAS_SIGMA, _ACC_BIAS_LIMIT = 0.08, 0.2
-_ACC_NOISE_SIGMA, _ACC_NOISE_LIMIT = 0.05, 0.1
+_ACC_NOISE_SIGMA, _ACC_NOISE_LIMIT = 0.02, 0.06  # one 800 Hz sample of an ICM-42688 / ADIS16470 class IMU; cap 3 sigma
 _MAG_MATRIX_SIGMA, _MAG_MATRIX_LIMIT = 0.05, 0.1
 _MAG_OFFSET_SIGMA_UT, _MAG_OFFSET_LIMIT_UT = 5.0, 10.0
 

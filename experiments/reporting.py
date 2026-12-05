@@ -552,15 +552,13 @@ def plot_accelerometer_convergence(
     axes = np.asarray(
         figure.subplots(len(metrics), 1, squeeze=False, sharex=True)
     )[:, 0]
-    # Excitation variants (roll amplitude x camera-elevation range): colour = elevation
-    # range, line style = roll; each trace ends where the stopping criterion was met,
+    # Excitation variants (roll amplitude x camera-elevation range), one colour each;
+    # each trace ends where the stopping criterion was met,
     # and the legend gives that sample count.
     variants = list(dict.fromkeys(
         (row.get("roll_amplitude_deg"), row.get("elevation_min_deg"), row.get("elevation_max_deg"))
         for row in rows
     ))
-    rolls = list(dict.fromkeys(v[0] for v in variants))
-    elevations = list(dict.fromkeys(v[1:] for v in variants))
     for axis, (field, label) in zip(axes, metrics.items()):
         for variant in variants:
             selected = [
@@ -570,8 +568,7 @@ def plot_accelerometer_convergence(
                     row.get("elevation_max_deg")) == variant
                 and _finite_number(row.get(field)) is not None
             ]
-            color = f"C{elevations.index(variant[1:])}"
-            style = _LINE_STYLES[rolls.index(variant[0]) % len(_LINE_STYLES)]
+            color = f"C{variants.index(variant)}"  # one distinct colour per variant, solid lines
             stop = next((index for index, row in enumerate(selected) if row.get("converged")), None)
             if stop is not None:
                 selected = selected[:stop + 1]
@@ -583,7 +580,7 @@ def plot_accelerometer_convergence(
             axis.plot(
                 [float(row[sample_field]) for row in selected],
                 [float(row[field]) for row in selected],
-                color=color, linestyle=style, linewidth=1.0, label=label_text,
+                color=color, linewidth=1.2, label=label_text,
             )
         if limits and field in limits:
             axis.axhline(limits[field], color="red", linewidth=1.2, zorder=4,
@@ -598,8 +595,8 @@ def plot_accelerometer_convergence(
         # one column laid out as a table: fixed-width font, header as the title
         header = f"{'Roll':>5}  {'Pitch':>7}  {'Stop':>5}"
         figure.legend(*axes[0].get_legend_handles_labels(), loc="outside lower center", ncols=1,
-                      prop={"family": "monospace", "size": 7}, handlelength=2.0, alignment="right",
-                      title=header, title_fontproperties={"family": "monospace", "size": 7})
+                      prop={"family": "monospace", "size": 9}, handlelength=2.0, alignment="right",
+                      title=header, title_fontproperties={"family": "monospace", "size": 9})
     return _save_vector_eps(figure, path)
 
 

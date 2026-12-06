@@ -103,21 +103,15 @@ def _latitude_longitude(vector):
 def geodetic_from_zenith(zenith_ecef):
     """Geodetic (lat, lon) whose EGM2008 plumb-line zenith points along zenith_ecef.
 
-    The zenith is rotated by the rotation that maps the plumb-line zenith at the current
-    estimate onto the ellipsoid normal [0, 0, -1] (NED), repeated until the estimate settles.
+    The plumb-line zenith z^W = [a, b, c] (NED) is read at the rough (astronomic) position;
+    then zenith = R_W^F(lat, lon) z^W is solved for (lat, lon) in closed form.
     """
     zenith = np.asarray(zenith_ecef, dtype=float)
-    zenith = zenith / np.linalg.norm(zenith)
-    latitude, longitude = _latitude_longitude(zenith)
-    normal = np.array([0.0, 0.0, -1.0])
-    for _ in range(Config.MAX_NAVIGATION_ITERATIONS):
-        previous = latitude, longitude
-        ecef_to_ned = ECEF.ecef_to_ned(latitude, longitude)
-        plumb = -gravity_ned(latitude, longitude) / Config.GRAVITY
-        axis = np.cross(plumb, normal)
-        skew = np.array([[0.0, -axis[2], axis[1]], [axis[2], 0.0, -axis[0]], [-axis[1], axis[0], 0.0]])
-        to_normal = np.eye(3) + skew + skew @ skew / (1.0 + plumb @ normal)  # Rodrigues, plumb -> normal
-        latitude, longitude = _latitude_longitude(ecef_to_ned.T @ to_normal @ ecef_to_ned @ zenith)
-        if np.hypot(latitude - previous[0], longitude - previous[1]) < 1e-8:  # ~1 mm
-            break
-    return float(latitude), float(longitude)
+    x, y, z = zenith / np.linalg.norm(zenith)
+    a, b, c = -gravity_ned(*_latitude_longitude((x, y, z))) / Config.GRAVITY
+    # z = a cos(lat) - c sin(lat)
+    latitude = np.arcsin(np.clip(z / np.hypot(a, c), -1.0, 1.0)) - np.arctan2(a, -c)
+    # [x, y] = rotation(lon) [h, b], h = -a sin(lat) - c cos(lat)
+    horizontal = -a * np.sin(latitude) - c * np.cos(latitude)
+    longitude = np.arctan2(y, x) - np.arctan2(b, horizontal)
+    return float(np.degrees(latitude)), float((np.degrees(longitude) + 180.0) % 360.0 - 180.0)

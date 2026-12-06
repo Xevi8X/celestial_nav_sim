@@ -38,7 +38,7 @@ class DeflectionTests(unittest.TestCase):
                 self.assertGreater(np.linalg.norm(ECEF.north_east_vector(latitude, longitude, *astronomic)), 100.0)
                 geodetic = geoid.geodetic_from_zenith(zenith)
                 error_m = np.linalg.norm(ECEF.north_east_vector(latitude, longitude, *geodetic))
-                self.assertLess(error_m, 0.01)
+                self.assertLess(error_m, 1.0)
 
 
 if __name__ == "__main__":

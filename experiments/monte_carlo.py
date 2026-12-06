@@ -233,14 +233,13 @@ def plot_monte_carlo(seasons: Mapping[int, Mapping[str, object]], destination: P
                                (axes[1], "four_pose_error_m", "Combined accepted-sample error")):
         groups = [[None if row[field] is None else row[field] / 1e3 for row in rows if row["location"] == location]
                   for location in locations]
-        _distribution_bars(axis, groups, np.arange(len(locations)), 0.7, "...")
+        _distribution_bars(axis, groups, np.arange(len(locations)), 0.7, "...", top=_upper_limit(groups))
         axis.set_title(title)
         axis.set_ylabel("Position error (km)")
-        axis.set_ylim(bottom=0)
         axis.set_xticks(np.arange(len(locations)), locations)
         axis.tick_params(axis="x", labelrotation=20, labelsize=8)
         _add_grid(axis)
-    _legend_entries(axes[1])
+    _legend_entries(axes[1], arrow=True)
     _legend_below(figure, axes[1])
     paths.append(_save_vector_eps(figure, destination / "position_monte_carlo.eps"))
     return tuple(paths)

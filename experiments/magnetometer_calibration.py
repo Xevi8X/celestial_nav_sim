@@ -214,10 +214,11 @@ def _parameter_errors(
 
 
 def _iron_errors(actual: MagnetometerParameters, matrix, offset) -> dict[str, float]:
-    """Soft iron as the element errors of T_m (-), hard iron as the norm of the h_m error (uT)."""
+    """Errors of T_m (Frobenius norm, RMS and largest element; -) and of h_m (Euclidean norm, uT)."""
 
     difference = np.asarray(matrix, dtype=float) - actual.transformation_matrix
     return {
+        "matrix_error_norm": float(np.linalg.norm(difference)),
         "soft_iron_rmse": float(np.sqrt(np.mean(np.square(difference)))),
         "soft_iron_max_error": float(np.max(np.abs(difference))),
         "hard_iron_error_ut": float(np.linalg.norm(np.asarray(offset, dtype=float) - actual.offset)),
@@ -513,7 +514,7 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
                 iron_errors = (
                     _iron_errors(actual, estimate.transformation_matrix, estimate.offset)
                     if estimate is not None and not calibration.constrained
-                    else {"soft_iron_rmse": None, "soft_iron_max_error": None, "hard_iron_error_ut": None}
+                    else {"matrix_error_norm": None, "soft_iron_rmse": None, "soft_iron_max_error": None, "hard_iron_error_ut": None}
                 )
                 condition_number = calibration.condition_number if estimate is not None else None
                 results.append({

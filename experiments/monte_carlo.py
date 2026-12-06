@@ -81,7 +81,7 @@ def _metric_rows(seasons: Mapping[int, Mapping[str, object]]):
             yield season, row["location"], "accelerometer converged", float(row["status"] == "converged")
         for row in outputs["magnetometer"].results:
             for metric in ("heading_error_deg", "vector_error_ut", "rotation_error_deg", "scale_rmse",
-                           "bias_error_ut", "soft_iron_rmse", "soft_iron_max_error", "hard_iron_error_ut",
+                           "bias_error_ut", "matrix_error_norm", "soft_iron_rmse", "soft_iron_max_error", "hard_iron_error_ut",
                            "accepted_observations"):
                 yield season, row["location"], f"magnetometer {row['procedure']} {metric}", row.get(metric)
         for row in outputs["position"].results:
@@ -119,6 +119,13 @@ def _upper_limit(groups, margin=1.4):
     """Axis top that shows every 5th-95th percentile bar with some headroom."""
     return margin * max(np.percentile([v for v in values if v is not None and np.isfinite(v)], 95)
                         for values in groups if any(v is not None for v in values))
+
+
+def _matrix_error_norm(row):
+    """Frobenius norm of the T_m error; older outputs store only the RMS of the 9 elements (norm = 3 x RMS)."""
+    if row.get("matrix_error_norm") is not None:
+        return row["matrix_error_norm"]
+    return None if row.get("soft_iron_rmse") is None else 3.0 * row["soft_iron_rmse"]
 
 
 def _legend_entries(axis, arrow=False):
@@ -204,9 +211,10 @@ def plot_monte_carlo(seasons: Mapping[int, Mapping[str, object]], destination: P
     complete = [row for row in rows if row["rotation_error_deg"] is not None]
     figure = Figure(figsize=(3.5, 4.4), constrained_layout=True)
     axes = figure.subplots(2, 1, sharex=True)
-    for axis, (field, label) in zip(axes, (("soft_iron_rmse", "$T_m$ error, RMS of\nthe elements (-)"),
-                                           ("hard_iron_error_ut", "$\\mathbf{h}_m$ error (µT)"))):
-        groups = [[row.get(field) for row in complete if row["location"] == location] for location in locations]
+    for axis, (field, label) in zip(axes, (("matrix_error_norm", "$T_m$ error norm (-)"),
+                                           ("hard_iron_error_ut", "$\\mathbf{h}_m$ error norm (µT)"))):
+        groups = [[_matrix_error_norm(row) if field == "matrix_error_norm" else row.get(field)
+                   for row in complete if row["location"] == location] for location in locations]
         _distribution_bars(axis, groups, np.arange(len(locations)), 0.7, "...")
         axis.set_ylabel(label)
         axis.set_ylim(bottom=0)

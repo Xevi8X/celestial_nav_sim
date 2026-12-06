@@ -88,8 +88,11 @@ class PlannedFrame:
 
 
 def _settings(camera: Camera, camera_to_body, magnitude_limit: float) -> dict:
+    settings = json.loads(json.dumps(dataclasses.asdict(camera), default=lambda v: v.name))
+    if settings["geometry"].get("distortion") == 0.0:
+        del settings["geometry"]["distortion"]  # zero distortion renders as before: keep existing frame stores valid
     return {
-        "camera": json.loads(json.dumps(dataclasses.asdict(camera), default=lambda v: v.name)),
+        "camera": settings,
         "camera_to_body": np.asarray(camera_to_body, dtype=float).tolist(),
         "sky_magnitude_limit": float(magnitude_limit),
         "binning": BINNING,

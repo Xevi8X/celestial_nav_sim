@@ -191,6 +191,7 @@ class CalibrationContext:
     matched_centroids: Optional[np.ndarray] = None
     matched_stars: Optional[np.ndarray] = None
     matched_catalog_ids: Tuple[Optional[CatalogId], ...] = ()
+    catalog_stars: Optional[np.ndarray] = None
     star_measurements: Tuple[StarMeasurement, ...] = ()
     source_mask: Optional[np.ndarray] = None
     blank_sky_mask: Optional[np.ndarray] = None
@@ -275,6 +276,23 @@ def otsu_threshold(values: np.ndarray) -> float:
     between[~valid] = -np.inf
     index = int(np.argmax(between))
     return float((unique[index] + unique[index + 1]) / 2)
+
+
+_NEIGHBOUR_MAGNITUDE_MARGIN = 2.0
+
+
+def _has_bright_neighbour(star, catalog_stars, max_angle_rad) -> bool:
+    """True if another catalogue star less than 2 magnitudes fainter lies within max_angle_rad.
+
+    Such a pair (e.g. Mizar and Alcor) blends in the cutout and biases flux and FWHM.
+    """
+    if catalog_stars is None or len(catalog_stars) == 0:
+        return False
+    ra, dec = np.radians(star[0]), np.radians(star[1])
+    direction = np.array([np.cos(ra) * np.cos(dec), np.sin(ra) * np.cos(dec), np.sin(dec)])
+    cos_angle = np.asarray(catalog_stars[:, 2:5]) @ direction
+    near = (cos_angle > np.cos(max_angle_rad)) & (cos_angle < np.cos(1e-6))  # exclude the star itself
+    return bool(np.any(catalog_stars[near, 5] < float(star[2]) + _NEIGHBOUR_MAGNITUDE_MARGIN))
 
 
 def _robust_location_scale(values: np.ndarray) -> Tuple[float, float]:
@@ -821,6 +839,7 @@ class Calibrator:
             )
 
         camera.set_fov(float(solution.fov))
+        camera.geometry.distortion = float(solution.distortion)
         rmse_px = self._astrometric_rmse_px(camera, solution)
         if rmse_px > config.maximum_astrometric_rmse_px:
             raise ValueError(
@@ -884,6 +903,8 @@ class Calibrator:
             context.matched_centroids = matched_centroids
             context.matched_stars = matched_stars
             context.matched_catalog_ids = matched_catalog_ids
+            # private tetra3 table: a LostInSpace property would change the solver hash and re-solve every cached frame
+            context.catalog_stars = solver._t3.star_table
             self._apply_solution_orientation(context, observer, solution)
             context.record(
                 fov_deg=float(solution.fov),
@@ -1227,11 +1248,16 @@ class Calibrator:
 
             all_centroids = context.matched_centroids
             catalog_ids = context.matched_catalog_ids
+            neighbour_angle_rad = np.radians(
+                context.config.star_patch_radius * camera.geometry.fov / camera.geometry.width
+            )
             measurements = []
             for index, (centroid, star) in enumerate(zip(
                 context.matched_centroids,
                 context.matched_stars,
             )):
+                if _has_bright_neighbour(star, context.catalog_stars, neighbour_angle_rad):
+                    continue
                 measurement = self._measure_star(
                     context,
                     centroid,

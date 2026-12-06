@@ -47,6 +47,7 @@ class CameraGeometry:
     width: Optional[int] = None
     height: Optional[int] = None
     image_format: ImageFormat = ImageFormat.MONO8
+    distortion: float = 0.0  # tetra3 radial k: shift at width/2 from the centre, negative is barrel
 
 
 @dataclass
@@ -148,6 +149,22 @@ class Camera:
         return geometry.width / (
             2 * np.tan(np.radians(geometry.fov) / 2)
         )
+
+    def distort(self, xy: np.ndarray) -> np.ndarray:
+        """Pinhole pixel positions (N x 2, x y) moved by the radial distortion (inverse of tetra3's undistortion)."""
+        k = float(self.geometry.distortion)
+        xy = np.asarray(xy, dtype=np.float64)
+        if k == 0.0 or xy.size == 0:
+            return xy
+        half_width = self.geometry.width / 2
+        center = np.array([(self.geometry.width - 1) / 2, (self.geometry.height - 1) / 2])
+        with np.errstate(invalid="ignore", divide="ignore"):
+            r_undistorted = np.linalg.norm(xy - center, axis=1) / half_width
+            r = r_undistorted.copy()
+            for _ in range(20):  # Newton on r (1 - k r^2) / (1 - k) = r_undistorted
+                r -= (r * (1 - k * r**2) / (1 - k) - r_undistorted) / ((1 - 3 * k * r**2) / (1 - k))
+            scale = np.where(r_undistorted > 0, r / r_undistorted, 1.0)
+        return center + (xy - center) * scale[:, None]
 
     @property
     def camera_matrix(self) -> np.ndarray:

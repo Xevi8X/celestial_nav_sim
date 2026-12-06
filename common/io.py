@@ -1,8 +1,10 @@
 from dataclasses import dataclass
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Union
 
+import cv2
 import numpy as np
 from PIL import Image
 from astropy.io import fits
@@ -66,4 +68,33 @@ class Io:
             latitude_deg=lat,
             longitude_deg=lon,
             elevation_m=elevation,
+        )
+
+    @staticmethod
+    def load_raw(path: Union[str, Path], latitude_deg: float, longitude_deg: float,
+                 elevation_m: float, width: int = 4056, height: int = 3040) -> ImageData:
+        """IMX477 Bayer RGGB 16-bit frame `frame_<n>.raw`, metadata from `metadata.json` beside it.
+
+        The camera is mounted upside down: the frame is converted to grayscale, then rotated 180 degrees.
+        """
+        path = Path(path)
+        metadata = json.loads((path.parent / "metadata.json").read_text())[int(path.stem.split("_")[-1])]
+        raw = np.fromfile(path, dtype="<u2")
+        if raw.size % height or raw.size // height < width:
+            raise ValueError(f"{path} is not a {width}x{height} 16-bit frame")
+        raw = raw.reshape(height, -1)[:, :width]
+        # Convert before rotating: rotating an even-sized RGGB mosaic by 180 degrees makes it BGGR.
+        mono = np.rot90(cv2.cvtColor(raw, cv2.COLOR_BayerRG2GRAY), 2)
+        exposure = metadata["ExposureTime"] * 1e-6
+        if not exposure > 0:
+            raise ValueError("RAW exposure must be positive")
+        # FrameWallClock (microseconds here) matches SensorTimestamp: first row starts exposing.
+        time = datetime.fromtimestamp(metadata["FrameWallClock"] * 1e-6, timezone.utc)
+        return ImageData(
+            image=Image.fromarray(np.ascontiguousarray(mono)),
+            observation_time=time,
+            exposure_s=exposure,
+            latitude_deg=latitude_deg,
+            longitude_deg=longitude_deg,
+            elevation_m=elevation_m,
         )

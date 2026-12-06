@@ -612,7 +612,9 @@ def _magnetometer_procedure_key(procedure: Any) -> tuple[int, str]:
         return 1, normalized
     if "pattern" in normalized:
         return 2, normalized
-    return 3, normalized
+    if "ellipsoid" in normalized:  # classic reference last
+        return 3, normalized
+    return 4, normalized
 
 
 def _magnetometer_procedure_label(procedure: Any) -> str:
@@ -623,6 +625,8 @@ def _magnetometer_procedure_label(procedure: Any) -> str:
         return "One turn"
     if order == 2:
         return "Full pattern"
+    if order == 3:
+        return "Ellipsoid"
     return str(procedure)
 
 
@@ -1039,6 +1043,7 @@ def write_renderer_montage(
 def _camera_parameters(camera: Any) -> Mapping[str, float]:
     return {
         "field_of_view_deg": float(camera.geometry.fov),
+        "radial_distortion": float(camera.geometry.distortion),
         "stellar_flux_counts_per_s": float(camera.image_model.flux),
         "point_spread_fwhm_px": float(camera.image_model.fwhm),
         "background_counts_per_s": float(camera.image_model.sky_background),

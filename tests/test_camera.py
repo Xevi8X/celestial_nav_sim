@@ -166,3 +166,22 @@ class CameraLifecycleTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CameraDistortionTests(unittest.TestCase):
+    def test_distort_inverts_tetra3_undistortion(self):
+        from tetra3.tetra3 import _undistort_centroids
+        from sky_render import Camera, CameraGeometry
+        camera = Camera(geometry=CameraGeometry(fov=45.0, width=4056, height=3040, distortion=-0.08))
+        pinhole = np.array([[2027.5, 1519.5], [100.0, 200.0], [3900.0, 2900.0], [3000.0, 1500.0]])
+        distorted = camera.distort(pinhole)
+        self.assertGreater(np.abs(distorted - pinhole).max(), 20.0)
+        # tetra3 works in (y, x) with the top-left pixel centre at (0.5, 0.5)
+        back = _undistort_centroids(distorted[:, ::-1] + 0.5, (3040, 4056), -0.08)[:, ::-1] - 0.5
+        np.testing.assert_allclose(back, pinhole, atol=0.05)
+
+    def test_zero_distortion_is_identity(self):
+        from sky_render import Camera, CameraGeometry
+        camera = Camera(geometry=CameraGeometry(fov=45.0, width=100, height=80))
+        xy = np.array([[3.0, 7.0], [50.0, 40.0]])
+        np.testing.assert_array_equal(camera.distort(xy), xy)

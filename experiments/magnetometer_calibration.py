@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -12,6 +13,7 @@ import numpy as np
 from celestial_nav import Navigator
 from common import Sky
 from imu import (
+    EllipsoidCalibration,
     Magnetometer,
     MagnetometerCalibration,
     MagnetometerParameters,
@@ -60,6 +62,11 @@ _CONSECUTIVE_UPDATES = 3
 _REFERENCE_SCALE_UT = 50.0
 _HANDOFF_PROCEDURE = "Complete pattern"
 _PROCEDURES = ((_HANDOFF_PROCEDURE, False), ("One constrained turn", True))
+# Classic comparison (R1.03): ellipsoid fit on uniformly spread orientations, aligned by a perfect
+# operator who levels the vehicle and points it north, east, south and west.
+_ELLIPSOID_PROCEDURE = "Ellipsoid and four headings"
+_ALIGNMENT_HEADINGS_DEG = (0.0, 90.0, 180.0, 270.0)
+_ELLIPSOID_ORIENTATIONS = 512
 
 
 @dataclass(frozen=True)
@@ -122,6 +129,23 @@ def _orientations(constrained: bool):
         sweep = headings if direction > 0 else headings[::-1]
         for yaw in sweep:
             yield roll, pitch, float(yaw)
+
+
+@functools.lru_cache(maxsize=64)
+def _uniform_attitudes_cached(field_key, count):
+    return tuple(_uniform_attitudes(np.array(field_key), count))
+
+
+def _uniform_attitudes(field_ned, count):
+    """Attitudes that put the field direction on `count` uniformly spread (Fibonacci) body directions."""
+    from scipy.spatial.transform import Rotation
+
+    index = np.arange(count) + 0.5
+    z = 1.0 - 2.0 * index / count
+    azimuth = np.pi * (1.0 + 5.0 ** 0.5) * index
+    directions = np.column_stack([np.sqrt(1 - z * z) * np.cos(azimuth), np.sqrt(1 - z * z) * np.sin(azimuth), z])
+    field = np.asarray(field_ned, dtype=float) / np.linalg.norm(field_ned)
+    return [Rotation.align_vectors([direction], [field])[0].as_matrix() for direction in directions]
 
 
 def _rms(values):
@@ -407,6 +431,21 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
                     models[(location.name, repetition)] = (
                         calibration.get_parameters()
                     )
+
+            classic_sensor = Magnetometer(actual, seed=_run_seed(input, repetition, location, _ELLIPSOID_PROCEDURE))
+            pattern_readings = [classic_sensor.measure(attitude @ field_ned)
+                                for attitude in _uniform_attitudes_cached(tuple(field_ned), _ELLIPSOID_ORIENTATIONS)]
+            alignment_references = [body_from_ned(0.0, 0.0, yaw) @ field_ned for yaw in _ALIGNMENT_HEADINGS_DEG]
+            try:
+                fitted[_ELLIPSOID_PROCEDURE] = (
+                    EllipsoidCalibration(pattern_readings, np.linalg.norm(field_ned),
+                                         [classic_sensor.measure(reference) for reference in alignment_references],
+                                         alignment_references),
+                    len(pattern_readings) + len(alignment_references),
+                    0,
+                )
+            except ValueError as error:
+                LOGGER.warning("Ellipsoid calibration %s failed: %s", location.name, error)
 
             evaluations = {
                 procedure: ([], []) for procedure in fitted

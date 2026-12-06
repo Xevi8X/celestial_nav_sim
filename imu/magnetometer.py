@@ -183,3 +183,51 @@ class MagnetometerCalibration:
 
     def correct(self, reading):
         return self.get_parameters().correct(reading)
+
+
+class EllipsoidCalibration:
+    """Classic attitude-free calibration: ellipsoid fit, then alignment from known level headings.
+
+    The ellipsoid fit gives the offset and a symmetric shape matrix from the readings alone; a field
+    magnitude cannot reveal the sensor rotation, so it is found from a few poses with known attitude
+    (e.g. level, pointed north, east, south and west) by solving Wahba's problem.
+    """
+
+    constrained = False
+    converged = True
+    condition_number = float("nan")
+
+    def __init__(self, readings, field_magnitude, alignment_readings, alignment_references):
+        readings = np.asarray(readings, dtype=float)
+        if readings.ndim != 2 or readings.shape[1] != 3 or len(readings) < 9:
+            raise ValueError("ellipsoid fit needs at least nine three-axis readings")
+        x, y, z = readings.T
+        design = np.column_stack([x * x, y * y, z * z, 2 * x * y, 2 * x * z, 2 * y * z,
+                                  2 * x, 2 * y, 2 * z, np.ones_like(x)])
+        coefficients = np.linalg.svd(design, full_matrices=False)[2][-1]
+        quadric = np.array([[coefficients[0], coefficients[3], coefficients[4]],
+                            [coefficients[3], coefficients[1], coefficients[5]],
+                            [coefficients[4], coefficients[5], coefficients[2]]])
+        center = -np.linalg.solve(quadric, coefficients[6:9])
+        quadric /= center @ quadric @ center - coefficients[9]
+        eigenvalues, eigenvectors = np.linalg.eigh(quadric)
+        if np.any(eigenvalues <= 0):
+            raise ValueError("readings do not lie on an ellipsoid")
+        # (m - c)^T Q (m - c) = 1  ->  |sqrt(Q) (m - c)| = 1, scaled to the reference field magnitude
+        shape = eigenvectors @ np.diag(np.sqrt(eigenvalues)) @ eigenvectors.T * float(field_magnitude)
+
+        corrected = [shape @ (np.asarray(m, dtype=float) - center) for m in alignment_readings]
+        profile = sum(np.outer(r, c) for r, c in zip(alignment_references, corrected))
+        u, _, vt = np.linalg.svd(profile)
+        rotation = u @ np.diag([1.0, 1.0, np.linalg.det(u @ vt)]) @ vt  # corrected -> body
+        self._parameters = MagnetometerParameters(
+            transformation_matrix=np.linalg.inv(rotation @ shape),
+            offset=center,
+        )
+        self.initialized = True
+
+    def get_parameters(self):
+        return self._parameters
+
+    def correct(self, reading):
+        return self._parameters.correct(reading)

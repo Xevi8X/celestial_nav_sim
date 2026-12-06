@@ -157,6 +157,7 @@ class ImageFormatTests(unittest.TestCase):
                 "width",
                 "height",
                 "image_format",
+                "distortion",
             ],
         )
         self.assertEqual(

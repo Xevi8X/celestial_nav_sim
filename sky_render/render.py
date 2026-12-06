@@ -63,6 +63,8 @@ class Renderer:
 
         star_xy, star_z = _project(stars_ned)
         body_xy, body_z = _project(bodies_ned)
+        star_xy = self._camera.distort(star_xy)
+        body_xy = self._camera.distort(body_xy)
 
         def visible(ned, xy, z):
             geometry = self._camera.geometry

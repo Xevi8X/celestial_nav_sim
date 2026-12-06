@@ -89,6 +89,7 @@ def _average_cameras(
         [
             (
                 camera.geometry.fov,
+                camera.geometry.distortion,
                 camera.image_model.flux,
                 camera.image_model.fwhm,
                 camera.image_model.sky_background,
@@ -105,6 +106,7 @@ def _average_cameras(
 
     (
         fov,
+        distortion,
         flux,
         fwhm,
         sky_background,
@@ -118,6 +120,7 @@ def _average_cameras(
             width=first.geometry.width,
             height=first.geometry.height,
             image_format=first.geometry.image_format,
+            distortion=float(distortion),
         ),
         image_model=CameraImageModel(
             exposure_time=(

@@ -186,7 +186,13 @@ def plot_monte_carlo(seasons: Mapping[int, Mapping[str, object]], destination: P
         groups = [[row["heading_error_deg"] for row in rows if row["location"] == location
                    and row["procedure"] == procedure] for location in locations]
         offsets = np.arange(len(locations)) - 0.4 + width / 2 + position * width
-        _distribution_bars(axis, groups, offsets, width, _HATCHES[index % len(_HATCHES)], f"C{index}",
+        if all(len(group) <= 1 for group in groups):  # single run (no distribution): one marker per location
+            points = [(offset, group[0]) for offset, group in zip(offsets, groups) if group and group[0] is not None]
+            axis.scatter(*zip(*points), marker="D", s=22, color=f"C{position}", edgecolors="black", linewidths=0.8,
+                         zorder=4, label=f"{_magnetometer_procedure_label(procedure)} (single run)")
+            continue
+        # style by position, as in the other plots: first bar blue dots, then orange, then green
+        _distribution_bars(axis, groups, offsets, width, _HATCHES[position % len(_HATCHES)], f"C{position}",
                            _magnetometer_procedure_label(procedure))
     top = axis.get_ylim()[1] * 1.25
     axis.set_ylim(0, top)
@@ -204,7 +210,17 @@ def plot_monte_carlo(seasons: Mapping[int, Mapping[str, object]], destination: P
     axis.tick_params(axis="x", labelrotation=20, labelsize=8)
     _add_grid(axis)
     _legend_entries(axis)
-    figure.legend(*axis.get_legend_handles_labels(), loc="outside lower center", ncols=3, fontsize=8)
+    handles, labels = axis.get_legend_handles_labels()
+    wanted = [_magnetometer_procedure_label(p) for p in calibrated] + ["Uncalibrated mean", "Median", "Maximum"]
+    rank = {label: index for index, label in enumerate(wanted)}
+    pairs = sorted(zip(handles, labels), key=lambda pair: rank.get(pair[1].replace(" (single run)", ""), len(rank)))
+    handles, labels = [h for h, _ in pairs], [l for _, l in pairs]
+    columns = len(calibrated)
+    # Legend fills column by column: interleave so the bars form the first row and the markers the second.
+    order = [index for column in range(columns) for index in (column, column + columns) if index < len(handles)]
+    order += [index for index in range(len(handles)) if index not in order]
+    figure.legend([handles[i] for i in order], [labels[i] for i in order], loc="outside lower center",
+                  ncols=columns, fontsize=8)
     paths.append(_save_vector_eps(figure, destination / "magnetometer_heading_monte_carlo.eps"))
 
     # Complete pattern only: one-turn parameters are a local model and are not compared with the truth.

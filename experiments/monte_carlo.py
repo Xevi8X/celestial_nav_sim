@@ -91,8 +91,13 @@ def _metric_rows(seasons: Mapping[int, Mapping[str, object]]):
             yield season, row["location"], "position complete", float(row["status"] == "complete")
 
 
-def _distribution_bars(axis, groups, offsets, width, hatch, color="C0", label=None):
-    """Bar from the 5th to the 95th percentile, black line at the median, marker at the maximum."""
+def _distribution_bars(axis, groups, offsets, width, hatch, color="C0", label=None, top=None):
+    """Bar from the 5th to the 95th percentile, black line at the median, marker at the maximum.
+
+    With ``top``, the axis ends there and a maximum above it is an arrow labelled with its value.
+    """
+    if top is not None:
+        axis.set_ylim(0, top)
     for index, (values, offset) in enumerate(zip(groups, offsets)):
         x = np.array([v for v in values if v is not None and np.isfinite(v)], dtype=float)
         if not x.size:
@@ -101,14 +106,28 @@ def _distribution_bars(axis, groups, offsets, width, hatch, color="C0", label=No
         axis.bar(offset, p95 - p5, bottom=p5, width=width, color=color, hatch=hatch, edgecolor="black",
                  linewidth=0.8, label=label if index == 0 else None)
         axis.hlines(median, offset - width / 2, offset + width / 2, color="black", linewidth=1.6, zorder=3)
-        axis.scatter([offset], [x.max()], marker="o", s=12, facecolors="none", edgecolors="black",
-                     linewidths=0.8, zorder=3)
+        if top is not None and x.max() > top:
+            axis.annotate(f"{x.max():.0f}" if x.max() >= 100 else f"{x.max():.3g}", xy=(offset, top), xytext=(offset, top * 0.86), ha="center",
+                          va="center", fontsize=8, bbox={"facecolor": "white", "edgecolor": "none", "pad": 1.0},
+                          arrowprops={"arrowstyle": "->", "color": "black", "linewidth": 1.0}, zorder=4)
+        else:
+            axis.scatter([offset], [x.max()], marker="o", s=12, facecolors="none", edgecolors="black",
+                         linewidths=0.8, zorder=3)
 
 
-def _legend_entries(axis):
+def _upper_limit(groups, margin=1.4):
+    """Axis top that shows every 5th-95th percentile bar with some headroom."""
+    return margin * max(np.percentile([v for v in values if v is not None and np.isfinite(v)], 95)
+                        for values in groups if any(v is not None for v in values))
+
+
+def _legend_entries(axis, arrow=False):
     axis.plot([], [], color="black", linewidth=1.6, label="Median")
-    axis.scatter([], [], marker="o", s=12, facecolors="none", edgecolors="black", linewidths=0.8,
-                 label="Maximum")
+    if arrow:  # every maximum is off scale: arrow with its value
+        axis.plot([], [], color="black", marker=r"$\uparrow$", linestyle="none", label="Maximum (value)")
+    else:
+        axis.scatter([], [], marker="o", s=12, facecolors="none", edgecolors="black", linewidths=0.8,
+                     label="Maximum")
 
 
 def _rows(seasons, key):
@@ -133,13 +152,14 @@ def plot_monte_carlo(seasons: Mapping[int, Mapping[str, object]], destination: P
                                            ("bias_error_mps2", "Bias error (m/s²)"),
                                            ("accepted_observations", "Samples used"))):
         groups = [[row[field] for row in rows if row["location"] == location] for location in locations]
-        _distribution_bars(axis, groups, np.arange(len(locations)), 0.7, "...")
+        # Samples up to 500 (user request); errors: rare outliers would hide the bars.
+        top = 500 if field == "accepted_observations" else _upper_limit(groups)
+        _distribution_bars(axis, groups, np.arange(len(locations)), 0.7, "...", top=top)
         axis.set_ylabel(label)
-        axis.set_ylim(bottom=0)
         axis.set_xticks(np.arange(len(locations)), locations)
         axis.tick_params(axis="x", labelrotation=20, labelsize=8)
         _add_grid(axis)
-    _legend_entries(axes[0])
+    _legend_entries(axes[0], arrow=True)
     figure.legend(*axes[0].get_legend_handles_labels(), loc="outside lower center", ncols=2)
     paths.append(_save_vector_eps(figure, destination / "accelerometer_monte_carlo.eps"))
 

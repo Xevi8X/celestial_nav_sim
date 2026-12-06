@@ -11,6 +11,7 @@ import urllib.request
 import numpy as np
 
 from .config import Config
+from .ecef import ECEF
 
 _URL = "https://downloads.sourceforge.net/project/geographiclib/geoids-distrib/egm2008-5.tar.bz2"
 _MEMBER = "geoids/egm2008-5.pgm"
@@ -94,11 +95,29 @@ def gravity_ned(latitude_deg, longitude_deg):
     return Config.GRAVITY * direction / np.linalg.norm(direction)
 
 
-def astronomic_to_geodetic(latitude_deg, longitude_deg):
-    """Geodetic (lat, lon) from the astronomic position given by the measured plumb line."""
-    latitude, longitude = float(latitude_deg), float(longitude_deg)
-    for _ in range(2):  # second pass reads the deflection at the geodetic point (< 1 m change)
-        xi, eta = deflection_rad(latitude, longitude)
-        latitude = float(latitude_deg) - np.degrees(xi)
-        longitude = float(longitude_deg) - np.degrees(eta) / np.cos(np.radians(latitude))
-    return latitude, (longitude + 180.0) % 360.0 - 180.0
+def _latitude_longitude(vector):
+    x, y, z = vector
+    return np.degrees(np.arctan2(z, np.hypot(x, y))), np.degrees(np.arctan2(y, x))
+
+
+def geodetic_from_zenith(zenith_ecef):
+    """Geodetic (lat, lon) whose EGM2008 plumb-line zenith points along zenith_ecef.
+
+    The zenith is rotated by the rotation that maps the plumb-line zenith at the current
+    estimate onto the ellipsoid normal [0, 0, -1] (NED), repeated until the estimate settles.
+    """
+    zenith = np.asarray(zenith_ecef, dtype=float)
+    zenith = zenith / np.linalg.norm(zenith)
+    latitude, longitude = _latitude_longitude(zenith)
+    normal = np.array([0.0, 0.0, -1.0])
+    for _ in range(Config.MAX_NAVIGATION_ITERATIONS):
+        previous = latitude, longitude
+        ecef_to_ned = ECEF.ecef_to_ned(latitude, longitude)
+        plumb = -gravity_ned(latitude, longitude) / Config.GRAVITY
+        axis = np.cross(plumb, normal)
+        skew = np.array([[0.0, -axis[2], axis[1]], [axis[2], 0.0, -axis[0]], [-axis[1], axis[0], 0.0]])
+        to_normal = np.eye(3) + skew + skew @ skew / (1.0 + plumb @ normal)  # Rodrigues, plumb -> normal
+        latitude, longitude = _latitude_longitude(ecef_to_ned.T @ to_normal @ ecef_to_ned @ zenith)
+        if np.hypot(latitude - previous[0], longitude - previous[1]) < 1e-8:  # ~1 mm
+            break
+    return float(latitude), float(longitude)

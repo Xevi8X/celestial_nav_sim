@@ -10,7 +10,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from celestial_nav import Navigator
-from common import ECEF, Sky, astronomic_to_geodetic, gravity_ned
+from common import ECEF, Sky, geodetic_from_zenith, gravity_ned
 from imu import Accelerometer, AccelerometerParameters
 from sky_render import Camera, Renderer
 
@@ -124,9 +124,7 @@ def _zenith_location(zenith_ecef: np.ndarray):
     if horizontal <= _SINGULAR_HORIZONTAL_NORM:
         return None
 
-    latitude = np.degrees(np.arctan2(vector[2], horizontal))
-    longitude = np.degrees(np.arctan2(vector[1], vector[0]))
-    return astronomic_to_geodetic(latitude, longitude)  # the zenith is the plumb line
+    return geodetic_from_zenith(vector)  # the zenith is the EGM2008 plumb line
 
 
 def _position_error_m(

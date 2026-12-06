@@ -33,12 +33,12 @@ class DeflectionTests(unittest.TestCase):
         with mock.patch.object(geoid, "_grid", _grid()):
             for latitude, longitude in ((52.2, 21.0), (-33.9, 151.2), (40.7, -74.0)):
                 up_ned = -geoid.gravity_ned(latitude, longitude) / Config.GRAVITY
-                x, y, z = ECEF.ecef_to_ned(latitude, longitude).T @ up_ned
-                astronomic = (np.degrees(np.arctan2(z, np.hypot(x, y))), np.degrees(np.arctan2(y, x)))
+                zenith = ECEF.ecef_to_ned(latitude, longitude).T @ up_ned
+                astronomic = geoid._latitude_longitude(zenith)
                 self.assertGreater(np.linalg.norm(ECEF.north_east_vector(latitude, longitude, *astronomic)), 100.0)
-                geodetic = geoid.astronomic_to_geodetic(*astronomic)
+                geodetic = geoid.geodetic_from_zenith(zenith)
                 error_m = np.linalg.norm(ECEF.north_east_vector(latitude, longitude, *geodetic))
-                self.assertLess(error_m, 1.0)
+                self.assertLess(error_m, 0.01)
 
 
 if __name__ == "__main__":

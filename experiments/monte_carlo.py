@@ -107,8 +107,8 @@ def _distribution_bars(axis, groups, offsets, width, hatch, color="C0", label=No
                  linewidth=0.8, label=label if index == 0 else None)
         axis.hlines(median, offset - width / 2, offset + width / 2, color="black", linewidth=1.6, zorder=3)
         if top is not None and x.max() > top:
-            axis.annotate(f"{x.max():.0f}" if x.max() >= 100 else f"{x.max():.2g}", xy=(offset, top), xytext=(offset, top * 0.86), ha="center",
-                          va="center", fontsize=7, bbox={"facecolor": "white", "edgecolor": "none", "pad": 1.0},
+            axis.annotate(f"{x.max():.0f}" if x.max() >= 100 else f"{x.max():.3g}", xy=(offset, top), xytext=(offset, top * 0.86), ha="center",
+                          va="center", fontsize=8, bbox={"facecolor": "white", "edgecolor": "none", "pad": 1.0},
                           arrowprops={"arrowstyle": "->", "color": "black", "linewidth": 1.0}, zorder=4)
         else:
             axis.scatter([offset], [x.max()], marker="o", s=12, facecolors="none", edgecolors="black",
@@ -152,8 +152,8 @@ def plot_monte_carlo(seasons: Mapping[int, Mapping[str, object]], destination: P
 
     rows = _rows(seasons, "accelerometer")
     locations = _locations(rows)
-    figure = Figure(figsize=(5.0, 5.4), constrained_layout=True)  # one article column at scale 0.7
-    axes = figure.subplots(2, 2, sharex=True).ravel()
+    figure = Figure(figsize=(7.2, 5.4), constrained_layout=True)
+    axes = figure.subplots(2, 2).ravel()
     for axis, (field, label) in zip(axes, (("rotation_error_deg", "Rotation error (deg)"),
                                            ("scale_rmse", "Scale-factor RMSE (-)"),
                                            ("bias_error_mps2", "Bias error (m/s²)"),
@@ -164,7 +164,7 @@ def plot_monte_carlo(seasons: Mapping[int, Mapping[str, object]], destination: P
         _distribution_bars(axis, groups, np.arange(len(locations)), 0.7, "...", top=top)
         axis.set_ylabel(label)
         axis.set_xticks(np.arange(len(locations)), locations)
-        axis.tick_params(axis="x", labelrotation=30, labelsize=8)
+        axis.tick_params(axis="x", labelrotation=20, labelsize=8)
         _add_grid(axis)
     _legend_entries(axes[0], arrow=True)
     figure.legend(*axes[0].get_legend_handles_labels(), loc="outside lower center", ncols=2)
@@ -195,7 +195,7 @@ def plot_monte_carlo(seasons: Mapping[int, Mapping[str, object]], destination: P
                   and row["procedure"] in uncalibrated and row["heading_error_deg"] is not None]
         if values:
             axis.annotate(f"{np.mean(values):.1f}°", xy=(position, top), xytext=(position, top * 0.86),
-                          ha="center", va="center", fontsize=7, bbox={"facecolor": "white", "edgecolor": "none", "pad": 1.0},
+                          ha="center", va="center", fontsize=8, bbox={"facecolor": "white", "edgecolor": "none", "pad": 1.0},
                           arrowprops={"arrowstyle": "->", "color": "C0", "linewidth": 1.0})
     if uncalibrated:
         axis.plot([], [], color="C0", marker=r"$\uparrow$", linestyle="none", label="Uncalibrated mean")

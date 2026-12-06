@@ -513,7 +513,7 @@ def plot_accelerometer_convergence(
     *,
     sample_field: str = "accepted_observations",
     error_fields: Mapping[str, str] | None = None,
-    maximum_samples: float | None = 800,
+    maximum_samples: float | None = 200,
     limits: Mapping[str, float] | None = None,
 ) -> Path:
     """Plot parameter-error convergence against accepted samples.

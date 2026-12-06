@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from common import Config, Observer, Sky
+from common import Config, Observer, Sky, geoid
 from experiments import frames as frames_module
 from experiments import static_position
 from experiments.common import Location, body_from_camera_observer, body_from_ned
@@ -13,6 +13,13 @@ from sky_render import Camera, CameraGeometry, CameraImageModel, ImageFormat
 
 
 class StaticPositionTests(unittest.TestCase):
+    def setUp(self):
+        # no deflection of the vertical, and no EGM2008 grid load or download
+        zero = np.zeros((181, 360), dtype=np.float32)
+        grid = patch.object(geoid, "_grid", (zero, zero))
+        grid.start()
+        self.addCleanup(grid.stop)
+
     def test_singular_zeniths_are_rejected(self):
         for vector in (
             np.zeros(3),
@@ -142,7 +149,7 @@ class StaticPositionTests(unittest.TestCase):
             def __init__(self, _parameters, seed):
                 self.seed = seed
 
-            def measure(self, _attitude):
+            def measure(self, _attitude, gravity_ned=None):
                 index = self.__class__.calls
                 self.__class__.calls += 1
                 return np.array([index, 2 * index, -index], dtype=float)

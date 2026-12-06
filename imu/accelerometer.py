@@ -92,12 +92,13 @@ class AccelerometerParameters:
         return np.linalg.solve(self.linear_matrix, np.asarray(reading) - offset)
 
 
-def _specific_force(navigation_to_body, acceleration_ned=None):
+def _specific_force(navigation_to_body, acceleration_ned=None, gravity_ned=None):
     navigation_to_body = _matrix(navigation_to_body, "navigation_to_body")
     if acceleration_ned is None:
         acceleration_ned = np.zeros(3)
     acceleration_ned = _vector(acceleration_ned, "acceleration_ned")
-    gravity_ned = np.array([0.0, 0.0, Config.GRAVITY])
+    # gravity_ned: plumb-line gravity (common.gravity_ned); default is the ellipsoid normal
+    gravity_ned = np.array([0.0, 0.0, Config.GRAVITY]) if gravity_ned is None else _vector(gravity_ned, "gravity_ned")
     return navigation_to_body @ (acceleration_ned - gravity_ned)
 
 
@@ -108,8 +109,8 @@ class Accelerometer:
             raise ValueError("simulator noise_stddev must be finite")
         self._rng = np.random.default_rng(seed)
 
-    def measure(self, navigation_to_body, acceleration_ned=None):
-        reference = _specific_force(navigation_to_body, acceleration_ned)
+    def measure(self, navigation_to_body, acceleration_ned=None, gravity_ned=None):
+        reference = _specific_force(navigation_to_body, acceleration_ned, gravity_ned)
         noise = self._rng.normal(0.0, self.parameters.noise_stddev)
         return self.parameters.apply(reference) + noise
 
@@ -153,8 +154,8 @@ class AccelerometerCalibration:
         matrix coefficients and the offset (m/s^2); sigma is the residual noise estimate."""
         return np.max(np.outer(self.fit.residual_stddev, self.indicators), axis=0)
 
-    def update(self, navigation_to_body, reading, acceleration_ned=None):
-        reference = _specific_force(navigation_to_body, acceleration_ned)
+    def update(self, navigation_to_body, reading, acceleration_ned=None, gravity_ned=None):
+        reference = _specific_force(navigation_to_body, acceleration_ned, gravity_ned)
         return self.update_reference(reference, reading)
 
     def update_reference(self, reference, reading):

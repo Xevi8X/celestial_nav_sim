@@ -10,7 +10,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from celestial_nav import Navigator
-from common import ECEF, Sky
+from common import ECEF, Sky, astronomic_to_geodetic, gravity_ned
 from imu import Accelerometer, AccelerometerParameters
 from sky_render import Camera, Renderer
 
@@ -126,7 +126,7 @@ def _zenith_location(zenith_ecef: np.ndarray):
 
     latitude = np.degrees(np.arctan2(vector[2], horizontal))
     longitude = np.degrees(np.arctan2(vector[1], vector[0]))
-    return float(latitude), float(longitude)
+    return astronomic_to_geodetic(latitude, longitude)  # the zenith is the plumb line
 
 
 def _position_error_m(
@@ -253,6 +253,7 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
                 location.latitude_deg,
                 location.longitude_deg,
             )
+            gravity = gravity_ned(location.latitude_deg, location.longitude_deg)
             zeniths = []
             positions = []
             location_observations = []
@@ -284,7 +285,7 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
                     attitude = frame.attitude
                     reading = np.mean(
                         [
-                            sensor.measure(attitude)
+                            sensor.measure(attitude, gravity_ned=gravity)
                             for _ in range(
                                 _ACCELEROMETER_READINGS_PER_IMAGE
                             )

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from celestial_nav import Navigator
-from common import Config, Sky
+from common import Config, Sky, gravity_ned
 from imu import Accelerometer, AccelerometerCalibration, AccelerometerParameters
 from sky_render import Camera, Renderer
 
@@ -270,6 +270,7 @@ def run_convergence(input: Input, frames: FrameStore | None = None) -> tuple[Map
             frames, renderer, navigator, navigator_options(input), name, planned, input.camera_to_body)]
         if not any(attitude is not None for attitude in attitudes):
             raise RuntimeError(f"no frame of {name} was solved")
+        gravity = gravity_ned(location.latitude_deg, location.longitude_deg)
         sensor = Accelerometer(_CONVERGENCE_PARAMETERS, seed=seed(
             input.random_seed, "accelerometer", "convergence", roll, *elevation_range))
         calibration = AccelerometerCalibration(
@@ -282,11 +283,11 @@ def run_convergence(input: Input, frames: FrameStore | None = None) -> tuple[Map
         while calibration.fit.count < _CONVERGENCE_ACCEPTED_SAMPLES:
             frame = planned[observation % len(planned)]
             reference_attitude = attitudes[observation % len(planned)]
-            reading = sensor.measure(frame.attitude)
+            reading = sensor.measure(frame.attitude, gravity_ned=gravity)
             observation += 1
             if reference_attitude is None:
                 continue
-            estimate = calibration.update(reference_attitude, reading)
+            estimate = calibration.update(reference_attitude, reading, gravity_ned=gravity)
             records.append({
                 "location": location.name,
                 "roll_amplitude_deg": roll,
@@ -339,6 +340,7 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
                 )
                 run_seed = _run_seed(input, repetition, location, initial_azimuth)
                 sensor = Accelerometer(actual, seed=run_seed)
+                gravity = gravity_ned(location.latitude_deg, location.longitude_deg)
                 calibration = AccelerometerCalibration(
                     matrix_standard_error_limit=_MATRIX_STANDARD_ERROR_LIMIT,
                     bias_standard_error_limit=_BIAS_STANDARD_ERROR_LIMIT_MPS2,
@@ -360,14 +362,14 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
                     frame, (reference_attitude, timing) = cycle[observation % len(cycle)]
                     time_s = observation * exposure_s
                     roll, elevation, azimuth = frame.roll_deg, frame.pitch_deg, frame.yaw_deg
-                    reading = sensor.measure(frame.attitude)
+                    reading = sensor.measure(frame.attitude, gravity_ned=gravity)
 
                     accepted = reference_attitude is not None
                     timings.append(frame_timing("accelerometer", name, observation, timing, accepted))
                     elapsed = time_s + exposure_s
 
                     if accepted:
-                        estimate = calibration.update(reference_attitude, reading)
+                        estimate = calibration.update(reference_attitude, reading, gravity_ned=gravity)
                         errors = _parameter_errors(actual, estimate)
                     else:
                         rejected_observations += 1

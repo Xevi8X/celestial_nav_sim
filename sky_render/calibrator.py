@@ -18,7 +18,7 @@ from typing import (
 
 import numpy as np
 from PIL import Image
-from scipy.ndimage import binary_dilation, label
+from scipy.ndimage import binary_dilation, gaussian_filter, label
 from scipy.optimize import least_squares, minimize_scalar
 
 from celestial_nav import LostInSpace
@@ -60,6 +60,13 @@ class CalibrationConfig:
     maximum_false_positive_probability: float = 1e-3
     maximum_astrometric_rmse_px: float = 20.0
     maximum_distortion_displacement_px: float = 150.0
+    # Plate solve on an n x n mean-binned image (the camera's binned readout): full-resolution
+    # de-Bayered noise gives thousands of spurious spots and stalls the solver.
+    navigation_binning: int = 1
+    # tetra3 search limit per plate solve; a frame that needs longer fails calibration (None: no limit).
+    plate_solve_timeout_s: Optional[float] = None
+    # Sensor pedestal contained in the image (output counts); subtracted before every estimate.
+    black_level: float = 0.0
 
     star_patch_radius: int = 28
     minimum_star_area: int = 3
@@ -90,6 +97,7 @@ class CalibrationConfig:
             "maximum_star_axis_ratio": self.maximum_star_axis_ratio,
             "maximum_centroid_offset_px": self.maximum_centroid_offset_px,
             "maximum_photometric_stars": self.maximum_photometric_stars,
+            "navigation_binning": self.navigation_binning,
             "source_threshold_sigma": self.source_threshold_sigma,
             "sky_tile_size": self.sky_tile_size,
             "maximum_noise_samples": self.maximum_noise_samples,
@@ -109,6 +117,7 @@ class CalibrationConfig:
             "star_patch_radius": self.star_patch_radius,
             "minimum_star_area": self.minimum_star_area,
             "maximum_photometric_stars": self.maximum_photometric_stars,
+            "navigation_binning": self.navigation_binning,
             "sky_tile_size": self.sky_tile_size,
             "maximum_noise_samples": self.maximum_noise_samples,
         }
@@ -192,6 +201,7 @@ class CalibrationContext:
     matched_stars: Optional[np.ndarray] = None
     matched_catalog_ids: Tuple[Optional[CatalogId], ...] = ()
     catalog_stars: Optional[np.ndarray] = None
+    rejections: Dict[str, int] = field(default_factory=dict)
     star_measurements: Tuple[StarMeasurement, ...] = ()
     source_mask: Optional[np.ndarray] = None
     blank_sky_mask: Optional[np.ndarray] = None
@@ -279,6 +289,7 @@ def otsu_threshold(values: np.ndarray) -> float:
 
 
 _NEIGHBOUR_MAGNITUDE_MARGIN = 2.0
+_SELF_MATCH_RAD = np.radians(2 / 3600)  # catalogue entry of the star itself (float32 RA/Dec)
 
 
 def _has_bright_neighbour(star, catalog_stars, max_angle_rad) -> bool:
@@ -290,8 +301,13 @@ def _has_bright_neighbour(star, catalog_stars, max_angle_rad) -> bool:
         return False
     ra, dec = np.radians(star[0]), np.radians(star[1])
     direction = np.array([np.cos(ra) * np.cos(dec), np.sin(ra) * np.cos(dec), np.sin(dec)])
-    cos_angle = np.asarray(catalog_stars[:, 2:5]) @ direction
-    near = (cos_angle > np.cos(max_angle_rad)) & (cos_angle < np.cos(1e-6))  # exclude the star itself
+    # float64 vectors from RA/Dec: tetra3 stores float32, whose own dot product falls below cos(1e-6)
+    table_ra = np.asarray(catalog_stars[:, 0], dtype=np.float64)
+    table_dec = np.asarray(catalog_stars[:, 1], dtype=np.float64)
+    vectors = np.column_stack((np.cos(table_ra) * np.cos(table_dec), np.sin(table_ra) * np.cos(table_dec),
+                               np.sin(table_dec)))
+    cos_angle = vectors @ direction
+    near = (cos_angle > np.cos(max_angle_rad)) & (cos_angle < np.cos(_SELF_MATCH_RAD))  # exclude the star itself
     return bool(np.any(catalog_stars[near, 5] < float(star[2]) + _NEIGHBOUR_MAGNITUDE_MARGIN))
 
 
@@ -483,8 +499,13 @@ class Calibrator:
     def _navigation_image(
         data: np.ndarray,
         image_format: ImageFormat,
+        binning: int = 1,
     ) -> Image.Image:
-
+        if binning > 1:
+            height, width = (size // binning * binning for size in data.shape)
+            data = data[:height, :width].reshape(
+                height // binning, binning, width // binning, binning
+            ).mean(axis=(1, 3))
         return Image.fromarray(data)
 
     @staticmethod
@@ -560,11 +581,18 @@ class Calibrator:
                 read_noise=0.0,
             )
 
+            black_level = context.config.black_level
+            if isinstance(black_level, bool) or not isinstance(black_level, Real) \
+                    or not math.isfinite(black_level) or black_level < 0:
+                raise ValueError("black_level must be finite and non-negative")
+            camera.image_model.black_level = float(black_level)
+            luminance = luminance - black_level
             context.native_data = native
             context.image_data = luminance
             context.navigation_image = self._navigation_image(
                 luminance,
                 image_format,
+                context.config.navigation_binning,
             )
             if native.ndim == 3:
                 context.saturated_mask = np.any(
@@ -662,6 +690,7 @@ class Calibrator:
             solution = solver.solve(
                 context.navigation_image,
                 distortion=config.rough_distortion_bounds,
+                solve_timeout_ms=self._solve_timeout_ms(config),
             )
             if solution is None:
                 raise ValueError("could not find a rough plate solution")
@@ -688,6 +717,15 @@ class Calibrator:
             return observer, camera
 
         return determine_rough_fov
+
+    @staticmethod
+    def _solve_timeout_ms(config: CalibrationConfig) -> Optional[float]:
+        timeout = config.plate_solve_timeout_s
+        if timeout is None:
+            return None
+        if isinstance(timeout, bool) or not isinstance(timeout, Real) or not timeout > 0:
+            raise ValueError("plate_solve_timeout_s must be positive or None")
+        return float(timeout) * 1000.0
 
     @staticmethod
     def _astrometric_rmse_px(
@@ -847,6 +885,8 @@ class Calibrator:
             )
 
         centroids, stars, catalog_ids = self._process_matches(solution)
+        # back to full-resolution pixels (tetra3 coordinates start at the pixel edge)
+        centroids = centroids * config.navigation_binning
         distortion_px = self._distortion_displacement_px(
             camera,
             solution,
@@ -884,6 +924,7 @@ class Calibrator:
             solution = solver.solve(
                 context.navigation_image,
                 distortion=config.refined_distortion_bounds,
+                solve_timeout_ms=self._solve_timeout_ms(config),
             )
             if solution is None:
                 raise ValueError("could not find a refined plate solution")
@@ -981,6 +1022,11 @@ class Calibrator:
             ratio = float(math.sqrt(eigenvalues[1] / eigenvalues[0]))
         return ratio, centroid_y, centroid_x
 
+    @staticmethod
+    def _reject(context: CalibrationContext, reason: str) -> None:
+        context.rejections[reason] = context.rejections.get(reason, 0) + 1
+        return None
+
     def _measure_star(
         self,
         context: CalibrationContext,
@@ -1003,7 +1049,7 @@ class Calibrator:
         y0, y1 = center_y - radius, center_y + radius + 1
         x0, x1 = center_x - radius, center_x + radius + 1
         if y0 < 0 or x0 < 0 or y1 > height or x1 > width:
-            return None
+            return self._reject(context, "edge")
 
         if other_centroids.size:
             distances = np.hypot(
@@ -1012,7 +1058,7 @@ class Calibrator:
             )
             distances = distances[distances > 1e-6]
             if distances.size and np.min(distances) < 2 * radius:
-                return None
+                return self._reject(context, "neighbour_centroid")
 
         patch = np.asarray(
             context.image_data[y0:y1, x0:x1],
@@ -1021,11 +1067,14 @@ class Calibrator:
         saturated = context.saturated_mask[y0:y1, x0:x1]
         valid = np.isfinite(patch) & ~saturated
         if np.count_nonzero(valid) < patch.size * 0.8:
-            return None
+            return self._reject(context, "saturated_or_invalid_patch")
         try:
             threshold = otsu_threshold(patch[valid])
+            # Otsu splits the noise of a faint-star cutout: keep the threshold above the noise.
+            location, scale = _robust_location_scale(patch[valid])
+            threshold = max(threshold, location + config.source_threshold_sigma * scale)
         except ValueError:
-            return None
+            return self._reject(context, "otsu")
 
         foreground = (patch > threshold) & valid
         component = self._component_near_centroid(
@@ -1035,10 +1084,10 @@ class Calibrator:
             maximum_offset=config.maximum_centroid_offset_px,
         )
         if component is None:
-            return None
+            return self._reject(context, "no_component")
         area = int(np.count_nonzero(component))
         if area < config.minimum_star_area or np.any(saturated & component):
-            return None
+            return self._reject(context, "area_or_saturated")
 
         other_foreground = foreground & ~component
         exclusion = binary_dilation(
@@ -1050,7 +1099,7 @@ class Calibrator:
         )
         background_mask = valid & ~exclusion
         if np.count_nonzero(background_mask) < max(30, patch.size // 5):
-            return None
+            return self._reject(context, "background")
         background, background_sigma = _robust_location_scale(
             patch[background_mask]
         )
@@ -1065,7 +1114,7 @@ class Calibrator:
             or axis_ratio > config.maximum_star_axis_ratio
             or not np.isfinite((measured_y, measured_x)).all()
         ):
-            return None
+            return self._reject(context, "axis_ratio")
 
         aperture = binary_dilation(component, iterations=2) & valid
         aperture &= ~binary_dilation(other_foreground, iterations=1)
@@ -1075,7 +1124,7 @@ class Calibrator:
             1e-9,
         )
         if aperture_sum <= 0 or aperture_sum / noise_denominator < config.minimum_star_snr:
-            return None
+            return self._reject(context, "snr")
 
         global_centroid_y = y0 + measured_y
         global_centroid_x = x0 + measured_x
@@ -1094,7 +1143,7 @@ class Calibrator:
             )
         )
         if np.count_nonzero(fit_mask) < 20:
-            return None
+            return self._reject(context, "fit_mask")
 
         return StarMeasurement(
             catalog_id=catalog_id,
@@ -1257,6 +1306,7 @@ class Calibrator:
                 context.matched_stars,
             )):
                 if _has_bright_neighbour(star, context.catalog_stars, neighbour_angle_rad):
+                    self._reject(context, "bright_neighbour")
                     continue
                 measurement = self._measure_star(
                     context,
@@ -1273,7 +1323,7 @@ class Calibrator:
             if len(measurements) < 2:
                 raise ValueError(
                     "fewer than two isolated, unsaturated matched stars "
-                    "passed photometric selection"
+                    f"passed photometric selection (rejected: {context.rejections})"
                 )
             flux, fwhm = self._fit_star_photometry(
                 measurements,
@@ -1297,6 +1347,7 @@ class Calibrator:
             context.source_mask = source_mask
             context.record(
                 selected_stars=len(measurements),
+                rejections=dict(context.rejections),
                 flux=flux,
                 fwhm_px=fwhm,
                 median_otsu_area_px=float(np.median(
@@ -1314,10 +1365,14 @@ class Calibrator:
         fwhm: float,
         config: CalibrationConfig,
     ) -> np.ndarray:
-        values = data[valid]
-        location, scale = _robust_location_scale(values)
+        # Detect on the image smoothed to the PSF scale: thresholding single pixels marks
+        # bright noise as sources, and masking it biases the blank-sky level low.
+        smoothed = gaussian_filter(np.where(valid, data, 0.0), fwhm / 2.3548)
+        weight = gaussian_filter(valid.astype(np.float64), fwhm / 2.3548)
+        smoothed = np.divide(smoothed, weight, out=np.zeros_like(smoothed), where=weight > 0)
+        location, scale = _robust_location_scale(smoothed[valid])
         foreground = valid & (
-            data > location + config.source_threshold_sigma * scale
+            smoothed > location + config.source_threshold_sigma * scale
         )
         iterations = source_mask_radius(fwhm)
         return binary_dilation(foreground, iterations=iterations)

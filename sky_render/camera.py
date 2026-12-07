@@ -61,6 +61,7 @@ class CameraImageModel:
     read_noise: float = 1.0
     impulsive_noise_probability: float = 0.0
     impulsive_noise_sigma: float = 0.0
+    black_level: float = 0.0  # noise-free sensor pedestal, output counts, added before clipping
 
 
 @dataclass
@@ -95,6 +96,7 @@ class Camera:
                     image_model.read_noise,
                     image_model.impulsive_noise_probability,
                     image_model.impulsive_noise_sigma,
+                    image_model.black_level,
                 )).all()
                 and image_model.exposure_time > 0
                 and image_model.flux > 0
@@ -103,6 +105,7 @@ class Camera:
                 and image_model.read_noise >= 0
                 and image_model.impulsive_noise_probability >= 0
                 and image_model.impulsive_noise_sigma >= 0
+                and image_model.black_level >= 0
             )
         except (AttributeError, TypeError, ValueError):
             return False

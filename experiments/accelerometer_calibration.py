@@ -46,6 +46,9 @@ _MATRIX_STANDARD_ERROR_LIMIT = 0.004
 _BIAS_STANDARD_ERROR_LIMIT_MPS2 = 0.05
 _MAXIMUM_CONDITION_NUMBER = np.inf
 _CONSECUTIVE_UPDATES = 3
+# A false plate solution (tens of degrees off) is rejected; the simulated sensor errors tilt the
+# measured specific force by at most a few degrees.
+_MAXIMUM_DIRECTION_ERROR_DEG = 15.0
 _PLANNED_OBSERVATIONS = 1000  # rendered frames per run (20 maneuver periods)
 # Observation limit: the periodic maneuver is replayed from the rendered frames beyond 1000 (as in Fig. 6).
 _MAXIMUM_OBSERVATIONS = 3000
@@ -242,7 +245,8 @@ def plan_convergence(input: Input) -> dict[str, tuple[PlannedFrame, ...]]:
 
 def navigator_options(input: Input) -> dict:
     fov = input.camera.geometry.fov
-    return {"fov_range": (max(1, round(fov) - 2), min(179, round(fov) + 2))}
+    return {"fov_range": (max(1, round(fov) - 2), min(179, round(fov) + 2)),
+            "distortion": input.camera.geometry.distortion}
 
 
 def _navigator(input: Input) -> Navigator:
@@ -278,6 +282,7 @@ def run_convergence(input: Input, frames: FrameStore | None = None) -> tuple[Map
             bias_standard_error_limit=_BIAS_STANDARD_ERROR_LIMIT_MPS2,
             max_condition_number=_MAXIMUM_CONDITION_NUMBER,
             consecutive_updates=_CONSECUTIVE_UPDATES,
+            max_direction_error_deg=_MAXIMUM_DIRECTION_ERROR_DEG,
         )
         observation = 0
         while calibration.fit.count < _CONVERGENCE_ACCEPTED_SAMPLES:
@@ -285,7 +290,8 @@ def run_convergence(input: Input, frames: FrameStore | None = None) -> tuple[Map
             reference_attitude = attitudes[observation % len(planned)]
             reading = sensor.measure(frame.attitude, gravity_ned=gravity)
             observation += 1
-            if reference_attitude is None:
+            if reference_attitude is None or not calibration.consistent(reference_attitude, reading,
+                                                                        gravity_ned=gravity):
                 continue
             estimate = calibration.update(reference_attitude, reading, gravity_ned=gravity)
             records.append({
@@ -346,6 +352,7 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
                     bias_standard_error_limit=_BIAS_STANDARD_ERROR_LIMIT_MPS2,
                     max_condition_number=_MAXIMUM_CONDITION_NUMBER,
                     consecutive_updates=_CONSECUTIVE_UPDATES,
+                    max_direction_error_deg=_MAXIMUM_DIRECTION_ERROR_DEG,
                 )
                 elapsed = 0.0
                 estimate = None
@@ -364,7 +371,8 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
                     roll, elevation, azimuth = frame.roll_deg, frame.pitch_deg, frame.yaw_deg
                     reading = sensor.measure(frame.attitude, gravity_ned=gravity)
 
-                    accepted = reference_attitude is not None
+                    accepted = reference_attitude is not None and calibration.consistent(
+                        reference_attitude, reading, gravity_ned=gravity)
                     timings.append(frame_timing("accelerometer", name, observation, timing, accepted))
                     elapsed = time_s + exposure_s
 

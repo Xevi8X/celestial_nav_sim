@@ -407,6 +407,7 @@ def plot_renderer_histograms(
         )
     )[0, :]
     for axis, image_id, custom_name in zip(axes, image_ids, custom_names):
+        axis.set_xlim(3000, 5000)
         for series_index, series_name in enumerate(series):
             selected = [
                 row
@@ -1044,6 +1045,7 @@ def _camera_parameters(camera: Any) -> Mapping[str, float]:
     return {
         "field_of_view_deg": float(camera.geometry.fov),
         "radial_distortion": float(camera.geometry.distortion),
+        "black_level_counts": float(camera.image_model.black_level),
         "stellar_flux_counts_per_s": float(camera.image_model.flux),
         "point_spread_fwhm_px": float(camera.image_model.fwhm),
         "background_counts_per_s": float(camera.image_model.sky_background),
@@ -1062,6 +1064,7 @@ def _renderer_parameter_table(
 ) -> list[dict[str, object]]:
     definitions = (
         ("Field of view", "field_of_view_deg", "deg"),
+        ("Radial distortion", "radial_distortion", "-"),
         (
             "Stellar flux",
             "stellar_flux_counts_per_s",
@@ -1099,14 +1102,13 @@ def _renderer_parameter_table(
 
 def _validate_renderer_output(output: "RendererTuningOutput") -> int:
     counts = {
-        len(output.fitted_cameras),
         len(output.observers),
         len(output.photos),
         len(output.rendered_photos),
     }
-    if len(counts) != 1 or 0 in counts:
+    if len(counts) != 1 or 0 in counts or len(output.fitted_cameras) < len(output.photos):
         raise ValueError("renderer output photo counts must match and be nonzero")
-    return counts.pop()
+    return len(output.fitted_cameras)
 
 
 def report_renderer_tuning(

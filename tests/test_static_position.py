@@ -117,6 +117,7 @@ class StaticPositionTests(unittest.TestCase):
                 "pattern_checking_stars": (
                     static_position._PATTERN_CHECKING_STARS
                 ),
+                "distortion": 0.0,
             },
         )
         self.assertEqual(static_position._PATTERN_CHECKING_STARS, 30)

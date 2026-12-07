@@ -35,6 +35,9 @@ class Input:
 
     images: list[ImageData]
     sky: Sky
+    # The first images are kept, with their renders, for the comparison figures; the rest only
+    # contribute their fitted cameras (a full-resolution frame is ~25 MB).
+    figure_images: int = 3
 
 
 @dataclass(frozen=True)
@@ -59,6 +62,8 @@ def _validate_input(value: Input) -> None:
         raise TypeError("images must contain ImageData values")
     if not isinstance(value.sky, Sky):
         raise TypeError("sky must be a Sky")
+    if isinstance(value.figure_images, bool) or not isinstance(value.figure_images, int) or value.figure_images < 1:
+        raise ValueError("figure_images must be a positive integer")
 
 def _average_cameras(
     cameras: Sequence[Camera],
@@ -96,6 +101,7 @@ def _average_cameras(
                 camera.image_model.read_noise,
                 camera.image_model.impulsive_noise_probability,
                 camera.image_model.impulsive_noise_sigma,
+                camera.image_model.black_level,
             )
             for camera in cameras
         ],
@@ -113,6 +119,7 @@ def _average_cameras(
         read_noise,
         impulsive_noise_probability,
         impulsive_noise_sigma,
+        black_level,
     ) = np.mean(values, axis=0)
     return Camera(
         geometry=CameraGeometry(
@@ -134,6 +141,7 @@ def _average_cameras(
             read_noise=float(read_noise),
             impulsive_noise_probability=float(impulsive_noise_probability),
             impulsive_noise_sigma=float(impulsive_noise_sigma),
+            black_level=float(black_level),
         ),
     )
 
@@ -142,23 +150,14 @@ def _fit_photo(
     photo: ImageData,
     label: str,
     sky: Sky,
-    first_fov: float | None,
 ) -> tuple[Observer, Camera, tuple[StepReport, ...]]:
     calibration_options: dict[str, object] = {
         "exposure_time": photo.exposure_s,
         "time_reference": "start",
+        # Each photograph gets the full rough search; tetra3 stalls on some faint frames, which are skipped.
+        "plate_solve_timeout_s": 300.0,
+        "black_level": float(photo.black_level),
     }
-    if first_fov is not None:
-        # The photographs come from one fixed camera. Restricting only the
-        # expensive rough search leaves every final fit independent.
-        tolerance = 5.0
-        center = round(first_fov / tolerance) * tolerance
-        calibration_options.update(
-            rough_min_fov=max(0.1, center - tolerance),
-            rough_max_fov=min(179.9, center + tolerance),
-            rough_star_max_magnitude=10.0,
-        )
-
     calibrator = Calibrator(
         sky,
         config=CalibrationConfig(**calibration_options),
@@ -184,9 +183,14 @@ def _luminance(image: Image.Image) -> np.ndarray:
     return values
 
 
+HISTOGRAM_RANGE = (3000.0, 5000.0)  # counts, around the 4096 sensor black level
+HISTOGRAM_BINS = 125  # 16-count bins
+
+
 def _histograms(
     photos: Sequence[Image.Image],
     rendered_photos: Sequence[Image.Image],
+    intensity_range: tuple[float, float] = HISTOGRAM_RANGE,
 ) -> tuple[Mapping[str, object], ...]:
     if len(photos) != len(rendered_photos):
         raise ValueError("real and rendered photo counts must match")
@@ -197,12 +201,7 @@ def _histograms(
     ):
         real = _luminance(photo)
         rendered = _luminance(rendered_photo)
-        high = max(
-            float(np.percentile(real, 99.95)),
-            float(np.percentile(rendered, 99.95)),
-            1.0,
-        )
-        edges = np.linspace(0.0, high, 65)
+        edges = np.linspace(*intensity_range, HISTOGRAM_BINS + 1)
         centers = (edges[:-1] + edges[1:]) / 2.0
 
         for source, image in (("Real", real), ("Rendered", rendered)):
@@ -232,27 +231,40 @@ def _attitude_noise(reports: Sequence[Sequence[StepReport]]) -> float:
 
 
 def run(input: Input) -> Output:
-    """Fit every photograph and compare it with the average camera model."""
+    """Fit every photograph, average the cameras that fitted, and compare with the average model.
+
+    A photograph whose calibration fails (too few stars, no plate solution) is skipped with a
+    warning; the comparison photographs (the first `figure_images`) must all fit.
+    """
 
     _validate_input(input)
     records = input.images
+    figure_count = min(input.figure_images, len(records))
+    figure_records: list[ImageData] = []
     observers: list[Observer] = []
     fitted_cameras: list[Camera] = []
     reports: list[tuple[StepReport, ...]] = []
-    first_fov: float | None = None
+    skipped: list[str] = []
     for index, photo in enumerate(records, start=1):
         LOGGER.info("Tuning renderer from image %d/%d", index, len(records))
-        observer, camera, photo_reports = _fit_photo(
-            photo,
-            f"Image {index}",
-            input.sky,
-            first_fov,
-        )
-        observers.append(observer)
+        try:
+            observer, camera, photo_reports = _fit_photo(
+                photo,
+                f"Image {index}",
+                input.sky,
+            )
+        except CalibrationError as error:
+            if index <= figure_count:
+                raise
+            LOGGER.warning("Skipping image %d: %s", index, error)
+            skipped.append(str(error))
+            continue
         fitted_cameras.append(camera)
         reports.append(photo_reports)
-        if first_fov is None:
-            first_fov = float(camera.geometry.fov)
+        if index <= figure_count:
+            figure_records.append(photo)
+            observers.append(observer)
+    LOGGER.info("Renderer tuned on %d of %d images", len(fitted_cameras), len(records))
 
     fitted_camera_tuple = tuple(fitted_cameras)
     average_camera = _average_cameras(fitted_camera_tuple)
@@ -264,9 +276,9 @@ def run(input: Input) -> Output:
                 exposure_s=photo.exposure_s,
             ),
         ).render(observer, noise_seed=0)
-        for photo, observer in zip(records, observers)
+        for photo, observer in zip(figure_records, observers)
     )
-    photos = tuple(photo.image for photo in records)
+    photos = tuple(photo.image for photo in figure_records)
 
     return Output(
         camera=average_camera,

@@ -273,7 +273,8 @@ def _run_seed(input: Input, repetition, location: Location, procedure: str) -> i
 
 def navigator_options(input: Input) -> dict:
     fov = input.camera.geometry.fov
-    return {"fov_range": (max(1, round(fov) - 2), min(179, round(fov) + 2))}
+    return {"fov_range": (max(1, round(fov) - 2), min(179, round(fov) + 2)),
+            "distortion": input.camera.geometry.distortion}
 
 
 def plan(input: Input) -> dict[str, tuple[PlannedFrame, ...]]:

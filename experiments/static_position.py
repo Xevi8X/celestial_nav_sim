@@ -176,7 +176,8 @@ def _direction_name(azimuth: float) -> str:
 def navigator_options(input: Input) -> dict:
     fov = input.camera.geometry.fov
     return {"fov_range": (max(1, round(fov) - 2), min(179, round(fov) + 2)),
-            "pattern_checking_stars": _PATTERN_CHECKING_STARS}
+            "pattern_checking_stars": _PATTERN_CHECKING_STARS,
+            "distortion": input.camera.geometry.distortion}
 
 
 def plan(input: Input) -> dict[str, tuple[PlannedFrame, ...]]:

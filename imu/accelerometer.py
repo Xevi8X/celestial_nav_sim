@@ -124,6 +124,7 @@ class AccelerometerCalibration:
         bias_standard_error_limit=np.inf,
         max_condition_number=1e10,
         consecutive_updates=1,
+        max_direction_error_deg=None,
     ):
         self.fit = LinearFit(
             feature_scale=[Config.GRAVITY] * 3 + [1.0],
@@ -135,6 +136,11 @@ class AccelerometerCalibration:
         self.consecutive_updates = int(consecutive_updates)
         self.stable_updates = 0
         self.converged = False
+        # Gate against false plate solutions: the measured specific force must point within this
+        # angle of the one predicted from the attitude (None: no gate).
+        if max_direction_error_deg is not None and not 0 < float(max_direction_error_deg) <= 180:
+            raise ValueError("max_direction_error_deg must be in (0, 180]")
+        self.max_direction_error_deg = None if max_direction_error_deg is None else float(max_direction_error_deg)
 
     @property
     def initialized(self):
@@ -153,6 +159,18 @@ class AccelerometerCalibration:
         """Largest standard error over the output axes, sigma * sqrt(P_jj), of the three
         matrix coefficients and the offset (m/s^2); sigma is the residual noise estimate."""
         return np.max(np.outer(self.fit.residual_stddev, self.indicators), axis=0)
+
+    def consistent(self, navigation_to_body, reading, acceleration_ned=None, gravity_ned=None):
+        """True if the reading agrees in direction with the attitude, within the gate angle."""
+        if self.max_direction_error_deg is None:
+            return True
+        reference = _specific_force(navigation_to_body, acceleration_ned, gravity_ned)
+        reading = _vector(reading, "reading")
+        norms = np.linalg.norm(reference) * np.linalg.norm(reading)
+        if not norms > 0:
+            return False
+        cosine = np.clip(np.dot(reference, reading) / norms, -1.0, 1.0)
+        return bool(np.degrees(np.arccos(cosine)) <= self.max_direction_error_deg)
 
     def update(self, navigation_to_body, reading, acceleration_ned=None, gravity_ned=None):
         reference = _specific_force(navigation_to_body, acceleration_ned, gravity_ned)

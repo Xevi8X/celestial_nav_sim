@@ -89,10 +89,13 @@ class LostInSpace:
         image: Image.Image,
         distortion=(-0.5, 0.5),
         pattern_checking_stars = 30,
+        solve_timeout_ms: Optional[float] = None,
     ) -> Optional[Solution]:
+        """Plate-solve an image; `solve_timeout_ms` (tetra3's own limit) bounds each search."""
         _validate_pattern_checking_stars(pattern_checking_stars)
+        timeout = {} if solve_timeout_ms is None else {"solve_timeout": solve_timeout_ms}
         return self._two_step(
-            lambda **kw: self._t3.solve_from_image(image, return_visual=True, **kw),
+            lambda **kw: self._t3.solve_from_image(image, return_visual=True, **timeout, **kw),
             distortion, pattern_checking_stars,
         )
 

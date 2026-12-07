@@ -14,7 +14,6 @@ import sys
 
 from common import ImageData
 from PIL import Image
-from zoneinfo import ZoneInfo
 
 
 LOGGER = logging.getLogger(__name__)
@@ -32,38 +31,30 @@ _SEASON_MONTHS = (1, 4, 7, 10)
 
 _SECRET_LOCATION = (0.0, 0.0, 0.0)
 
-_IMAGES = [
-    ImageData(
-        image=Image.open(_REPOSITORY_ROOT / ".data" / "20260829_221934.png"),
-        observation_time=dt.datetime(
-            2026, 8, 29, 22, 19, 34, tzinfo=ZoneInfo("Europe/Warsaw")
-        ),
-        exposure_s=0.2,
-        latitude_deg=_SECRET_LOCATION[0],
-        longitude_deg=_SECRET_LOCATION[1],
-        elevation_m=_SECRET_LOCATION[2],
-    ),
-    ImageData(
-        image=Image.open(_REPOSITORY_ROOT / ".data" / "20260829_222115.png"),
-        observation_time=dt.datetime(
-            2026, 8, 29, 22, 21, 15, tzinfo=ZoneInfo("Europe/Warsaw")
-        ),
-        exposure_s=0.2,
-        latitude_deg=_SECRET_LOCATION[0],
-        longitude_deg=_SECRET_LOCATION[1],
-        elevation_m=_SECRET_LOCATION[2],
-    ),
-    ImageData(
-        image=Image.open(_REPOSITORY_ROOT / ".data" / "20260829_222348.png"),
-        observation_time=dt.datetime(
-            2026, 8, 29, 22, 23, 48, tzinfo=ZoneInfo("Europe/Warsaw")
-        ),
-        exposure_s=0.2,
-        latitude_deg=_SECRET_LOCATION[0],
-        longitude_deg=_SECRET_LOCATION[1],
-        elevation_m=_SECRET_LOCATION[2],
-    )
-]
+_RAW_DIRECTORY = _REPOSITORY_ROOT.parent / "article" / ".data" / "20260830_TARGOWO"
+# Sessions shown in the real-versus-rendered figure, in the order of _MARKED_IMAGES.
+# (session, frame) of the figure images: 200 ms frames whose FOV and k are close to the average model
+_FIGURE_FRAMES = (("20260829_221922", 1), ("20260829_222103", 2), ("20260829_222338", 3))
+_FIGURE_EXPOSURE = "200ms"
+_MIN_EXPOSURE_MS = 0  # every frame; one without a plate solution is skipped by the tuning
+
+
+def _images():
+    """Every real RAW frame of the capture (empty files skipped), figure frames first."""
+    from common import Io
+
+    frames = sorted(path for path in _RAW_DIRECTORY.glob("*/*ms/frame_*.raw")
+                    if path.stat().st_size and int(path.parent.name[:-2]) >= _MIN_EXPOSURE_MS)
+    figure = [_RAW_DIRECTORY / session / _FIGURE_EXPOSURE / f"frame_{frame:09d}.raw" for session, frame in _FIGURE_FRAMES]
+    ordered = figure + [path for path in frames if path not in figure]
+    images = []
+    for path in ordered:
+        try:
+            images.append(Io.load_raw(path, *_SECRET_LOCATION))
+        except ValueError as error:  # truncated frame (interrupted capture)
+            LOGGER.warning("Skipping RAW frame: %s", error)
+    return images
+
 
 _MARKED_IMAGES = [
     Image.open(_REPOSITORY_ROOT / ".data" / "big_dipper_mark.jpg"),
@@ -180,7 +171,7 @@ def _run_experiments(reused_renderer=None) -> dict[str, object]:
     else:
         LOGGER.info("Starting renderer tuning")
         renderer = renderer_tuning.run(renderer_tuning.Input(
-            images=_IMAGES,
+            images=_images(),
             sky=sky,
         ))
     stage_done("renderer_tuning")

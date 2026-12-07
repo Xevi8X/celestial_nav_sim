@@ -15,8 +15,13 @@ class Navigator:
         fov_range: tuple[int, int] = (40, 60),
         star_max_magnitude=7,
         pattern_checking_stars: Optional[int] = None,
+        distortion: float = 0.0,
     ):
         self.sky = sky
+        # Calibrated radial distortion k of the lens (tetra3 model), fixed in the plate solve.
+        self._distortion = float(distortion)
+        if not -1 < self._distortion < 1:
+            raise ValueError("distortion must be in (-1, 1)")
         self._pattern_checking_stars = _validate_pattern_checking_stars(
             pattern_checking_stars
         )
@@ -29,7 +34,7 @@ class Navigator:
         self,
         image: Image.Image,
     ) -> Optional[LostInSpace.Solution]:
-        solve_options = {"distortion": 0.0}
+        solve_options = {"distortion": getattr(self, "_distortion", 0.0)}
         pattern_checking_stars = getattr(
             self,
             "_pattern_checking_stars",

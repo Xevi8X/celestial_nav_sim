@@ -202,6 +202,7 @@ class Canvas:
     def image(self):
         image_format = self._camera.geometry.image_format
         output = self._image * image_format.output_scale
+        output += self._camera.image_model.black_level  # pedestal: the noise is not clipped at zero
         np.rint(output, out=output)
         np.clip(
             output,

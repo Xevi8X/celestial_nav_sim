@@ -170,6 +170,7 @@ class ImageFormatTests(unittest.TestCase):
                 "read_noise",
                 "impulsive_noise_probability",
                 "impulsive_noise_sigma",
+                "black_level",
             ],
         )
 

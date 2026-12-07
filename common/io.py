@@ -4,7 +4,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Union
 
-import cv2
 import numpy as np
 from PIL import Image
 from astropy.io import fits
@@ -20,6 +19,7 @@ class ImageData:
     latitude_deg: Optional[float]
     longitude_deg: Optional[float]
     elevation_m: float
+    black_level: float = 0.0  # sensor pedestal in pixel counts, contained in `image`
 
 
 class Io:
@@ -75,7 +75,9 @@ class Io:
                  elevation_m: float, width: int = 4056, height: int = 3040) -> ImageData:
         """IMX477 Bayer RGGB 16-bit frame `frame_<n>.raw`, metadata from `metadata.json` beside it.
 
-        The camera is mounted upside down: the frame is converted to grayscale, then rotated 180 degrees.
+        Each 2x2 RGGB cell is averaged into one grey pixel (half the sensor size in each axis), then
+        the frame is rotated 180 degrees, as the camera is mounted upside down. Unlike demosaicing,
+        this keeps the noise independent between pixels and equal for all of them, as rendered.
         """
         path = Path(path)
         metadata = json.loads((path.parent / "metadata.json").read_text())[int(path.stem.split("_")[-1])]
@@ -83,8 +85,14 @@ class Io:
         if raw.size % height or raw.size // height < width:
             raise ValueError(f"{path} is not a {width}x{height} 16-bit frame")
         raw = raw.reshape(height, -1)[:, :width]
-        # Convert before rotating: rotating an even-sized RGGB mosaic by 180 degrees makes it BGGR.
-        mono = np.rot90(cv2.cvtColor(raw, cv2.COLOR_BayerRG2GRAY), 2)
+        black = np.asarray(metadata.get("SensorBlackLevels", [0]), dtype=np.float64)
+        if black.size not in (1, 4) or not np.isfinite(black).all() or (black < 0).any():
+            raise ValueError("SensorBlackLevels must have one or four non-negative values")
+        if width % 2 or height % 2:
+            raise ValueError("RAW frame size must be even (whole RGGB cells)")
+        cells = raw.astype(np.uint32)
+        cells = cells[0::2, 0::2] + cells[0::2, 1::2] + cells[1::2, 0::2] + cells[1::2, 1::2]
+        mono = np.rot90((cells + 2) // 4, 2).astype(np.uint16)  # rounded mean; exact for 12-bit<<4 data
         exposure = metadata["ExposureTime"] * 1e-6
         if not exposure > 0:
             raise ValueError("RAW exposure must be positive")
@@ -97,4 +105,7 @@ class Io:
             latitude_deg=latitude_deg,
             longitude_deg=longitude_deg,
             elevation_m=elevation_m,
+            # The pedestal stays in the pixels, as the sensor delivers them (no clipping of
+            # the noise at zero); the four RGGB levels are equal on the IMX477.
+            black_level=float(black.mean()),
         )

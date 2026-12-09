@@ -1158,7 +1158,34 @@ def report_renderer_tuning(
         destination / "raw" / "renderer_histograms.csv",
         output.histograms,
     )
+    metric_csvs = ()
+    blank = lambda row: {key: None if isinstance(value, float) and not np.isfinite(value) else value
+                         for key, value in row.items()}  # unsolved frame or unmatched star -> empty cell
+    if output.image_metrics:
+        metrics = output.image_metrics
+        metric_csvs = (
+            write_records_csv(destination / "raw" / "renderer_image_metrics.csv", map(blank, metrics)),
+            write_records_csv(destination / "renderer_image_metrics.csv", map(blank, (
+                {"metric": key, "mean": np.nanmean(values), "std": np.nanstd(values),
+                 "min": np.nanmin(values), "max": np.nanmax(values)}
+                for key in metrics[0] if key not in ("image", "exposure_ms")
+                for values in [np.array([row[key] for row in metrics], dtype=float)]
+            )), fieldnames=("metric", "mean", "std", "min", "max")),
+        )
+    if output.star_offsets:
+        offsets = np.array([row["offset_px"] for row in output.star_offsets], dtype=float)
+        found = offsets[np.isfinite(offsets)]
+        metric_csvs = (
+            *metric_csvs,
+            write_records_csv(destination / "raw" / "renderer_star_offsets.csv", map(blank, output.star_offsets)),
+            write_records_csv(destination / "renderer_star_offsets.csv", ({
+                "stars": len(offsets), "found_in_render": len(found),
+                "mean_px": float(np.mean(found)), "p95_px": float(np.percentile(found, 95)),
+                "max_px": float(np.max(found)),
+            },), fieldnames=("stars", "found_in_render", "mean_px", "p95_px", "max_px")),
+        )
     return (
+        *metric_csvs,
         parameter_csv,
         montage_png,
         montage_eps,

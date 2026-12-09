@@ -46,6 +46,7 @@ _MATRIX_STANDARD_ERROR_LIMIT = 0.004
 _BIAS_STANDARD_ERROR_LIMIT_MPS2 = 0.05
 _MAXIMUM_CONDITION_NUMBER = np.inf
 _CONSECUTIVE_UPDATES = 3
+_MINIMUM_SAMPLES = 30
 # A false plate solution (tens of degrees off) is rejected; the simulated sensor errors tilt the
 # measured specific force by at most a few degrees.
 _MAXIMUM_DIRECTION_ERROR_DEG = 15.0
@@ -243,10 +244,16 @@ def plan_convergence(input: Input) -> dict[str, tuple[PlannedFrame, ...]]:
     }
 
 
+def _solve_timeout() -> dict:
+    timeout = Config.PLATE_SOLVE_TIMEOUT_MS
+    return {} if timeout is None else {"solve_timeout_ms": timeout}
+
+
 def navigator_options(input: Input) -> dict:
     fov = input.camera.geometry.fov
     return {"fov_range": (max(1, round(fov) - 2), min(179, round(fov) + 2)),
-            "distortion": input.camera.geometry.distortion}
+            "distortion": input.camera.geometry.distortion,
+            **_solve_timeout()}
 
 
 def _navigator(input: Input) -> Navigator:
@@ -283,6 +290,7 @@ def run_convergence(input: Input, frames: FrameStore | None = None) -> tuple[Map
             max_condition_number=_MAXIMUM_CONDITION_NUMBER,
             consecutive_updates=_CONSECUTIVE_UPDATES,
             max_direction_error_deg=_MAXIMUM_DIRECTION_ERROR_DEG,
+            min_samples=_MINIMUM_SAMPLES,
         )
         observation = 0
         while calibration.fit.count < _CONVERGENCE_ACCEPTED_SAMPLES:
@@ -353,6 +361,7 @@ def run(input: Input, frames: FrameStore | None = None) -> Output:
                     max_condition_number=_MAXIMUM_CONDITION_NUMBER,
                     consecutive_updates=_CONSECUTIVE_UPDATES,
                     max_direction_error_deg=_MAXIMUM_DIRECTION_ERROR_DEG,
+                    min_samples=_MINIMUM_SAMPLES,
                 )
                 elapsed = 0.0
                 estimate = None

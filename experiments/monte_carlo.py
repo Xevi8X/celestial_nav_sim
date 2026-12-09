@@ -261,13 +261,22 @@ def plot_monte_carlo(seasons: Mapping[int, Mapping[str, object]], destination: P
     return tuple(paths)
 
 
+def _blank(value):
+    """Non-finite numbers (e.g. the noise of a turn with too few samples) as empty CSV cells."""
+    if isinstance(value, float):
+        return value if np.isfinite(value) else None
+    if isinstance(value, (list, tuple)):
+        return [_blank(item) for item in value]
+    return value
+
+
 def report_monte_carlo(seasons: Mapping[int, Mapping[str, object]], destination: Path) -> tuple[Path, ...]:
     """Raw per-repetition records and summary.csv (per location and season, and pooled)."""
     destination = Path(destination)
     paths = []
     for key in ("accelerometer", "magnetometer", "position"):
-        rows = [{"season_month": season, **row} for season, outputs in seasons.items()
-                for row in outputs[key].results]
+        rows = [{"season_month": season, **{name: _blank(value) for name, value in row.items()}}
+                for season, outputs in seasons.items() for row in outputs[key].results]
         paths.append(write_records_csv(destination / "raw" / f"{key}_results.csv", rows))
     groups = defaultdict(list)
     for month, location, metric, value in _metric_rows(seasons):

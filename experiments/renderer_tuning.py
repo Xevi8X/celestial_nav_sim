@@ -10,6 +10,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from celestial_nav import Navigator
+from celestial_nav.lost_in_space import star_centroids
 from common import ImageData, Io, Observer, Sky
 from sky_render import (
     CalibrationConfig,
@@ -51,6 +53,10 @@ class Output:
     rendered_photos: tuple[Image.Image, ...]
     histograms: tuple[Mapping[str, object], ...]
     attitude_noise_std_deg: float
+    # Real-versus-rendered detection and plate-solving metrics, one row per fitted photograph.
+    image_metrics: tuple[Mapping[str, object], ...] = ()
+    # Position of every plate-solve-matched star in the real image and its offset in the rendering.
+    star_offsets: tuple[Mapping[str, object], ...] = ()
 
 
 def _validate_input(value: Input) -> None:
@@ -230,6 +236,83 @@ def _attitude_noise(reports: Sequence[Sequence[StepReport]]) -> float:
     return float(np.mean(residuals))
 
 
+MATCH_RADIUS_PX = 3.0
+MAX_FOV_DEVIATION_DEG = 0.5  # genuine fits spread about 0.1 deg; false plate solutions are degrees off  # a rendered star farther than this from the real centroid counts as not found
+
+
+def _centroid_offsets(real_xy: np.ndarray, rendered_yx: np.ndarray) -> np.ndarray:
+    """Distance (px) from each real centroid (x, y) to the nearest rendered one; NaN beyond the match radius.
+
+    `rendered_yx` uses the tetra3 convention of `star_centroids` (y, x, pixel centre at +0.5).
+    """
+    real_xy = np.asarray(real_xy, dtype=float).reshape(-1, 2)
+    rendered_xy = np.asarray(rendered_yx, dtype=float).reshape(-1, 2)[:, ::-1] - 0.5
+    if not len(rendered_xy):
+        return np.full(len(real_xy), np.nan)
+    distances = np.min(np.linalg.norm(real_xy[:, None, :] - rendered_xy[None, :, :], axis=2), axis=1)
+    return np.where(distances <= MATCH_RADIUS_PX, distances, np.nan)
+
+
+def _attitude_difference_deg(first: Observer, second: Observer) -> float:
+    if first.observer_matrix is None or second.observer_matrix is None:
+        return float("nan")
+    relative = first.observer_matrix @ second.observer_matrix.T
+    return float(np.degrees(np.arccos(np.clip((np.trace(relative) - 1.0) / 2.0, -1.0, 1.0))))
+
+
+def _solve_metrics(navigator: Navigator, image: Image.Image, reference: Observer) -> dict[str, float]:
+    """Detected and matched stars, plate-solve RMSE and attitude difference from the tuned attitude."""
+    estimate = navigator.estimate_orientation(
+        image, reference.time, reference.latitude, reference.longitude, reference.elevation)
+    solution = navigator.last_solution
+    return {
+        "detected": float(navigator.last_timings["stars"]),
+        "matched": float(solution.matches) if solution else 0.0,
+        "rmse_arcsec": float(solution.rmse) if solution else float("nan"),
+        "attitude_error_deg": _attitude_difference_deg(estimate, reference),
+    }
+
+
+def _image_metrics(
+    sky: Sky,
+    cameras: Sequence[Camera],
+    fitted: Sequence[tuple[int, ImageData, Observer, tuple]],
+) -> tuple[tuple[Mapping[str, object], ...], tuple[Mapping[str, object], ...]]:
+    """Render every fitted photograph with the average model and compare the two images.
+
+    Returns per-image detection/solve rows and per-star offset rows (NaN offset: not found in the render).
+    """
+    average = _average_cameras(cameras)
+    fov = average.geometry.fov
+    navigator = Navigator(sky, fov_range=(max(1, round(fov) - 2), min(179, round(fov) + 2)),
+                          distortion=average.geometry.distortion)
+    rows, star_rows = [], []
+    for index, photo, observer, stars in fitted:
+        rendered = Renderer(sky, _average_cameras(cameras, exposure_s=photo.exposure_s)).render(
+            observer, noise_seed=index)
+        rendered_yx = star_centroids(Navigator._pixels(rendered))
+        real_xy = np.array([star[2:] for star in stars], dtype=float).reshape(-1, 2)
+        offsets = _centroid_offsets(real_xy, rendered_yx)
+        found = offsets[np.isfinite(offsets)]
+        star_rows.extend(
+            {"image": index, "catalog_id": catalog_id, "magnitude": float(magnitude),
+             "real_x_px": float(x), "real_y_px": float(y), "offset_px": float(offset)}
+            for (catalog_id, magnitude, x, y), offset in zip(stars, offsets))
+        row = {
+            "image": index,
+            "exposure_ms": round(photo.exposure_s * 1e3),
+            "matched_stars": len(offsets),
+            "found_in_render": len(found),
+            "centroid_offset_rms_px": float(np.sqrt(np.mean(found ** 2))) if len(found) else float("nan"),
+            "centroid_offset_max_px": float(np.max(found)) if len(found) else float("nan"),
+        }
+        for source, image in (("real", photo.image), ("rendered", rendered)):
+            row.update({f"{source}_{key}": value
+                        for key, value in _solve_metrics(navigator, image, observer).items()})
+        rows.append(row)
+    return tuple(rows), tuple(star_rows)
+
+
 def run(input: Input) -> Output:
     """Fit every photograph, average the cameras that fitted, and compare with the average model.
 
@@ -244,6 +327,7 @@ def run(input: Input) -> Output:
     observers: list[Observer] = []
     fitted_cameras: list[Camera] = []
     reports: list[tuple[StepReport, ...]] = []
+    fitted: list[tuple[int, ImageData, Observer, tuple]] = []
     skipped: list[str] = []
     for index, photo in enumerate(records, start=1):
         LOGGER.info("Tuning renderer from image %d/%d", index, len(records))
@@ -261,12 +345,28 @@ def run(input: Input) -> Output:
             continue
         fitted_cameras.append(camera)
         reports.append(photo_reports)
+        fitted.append((index, photo, observer, next(
+            report.values["star_positions_px"] for report in photo_reports
+            if report.name == "refined_fov")))
         if index <= figure_count:
             figure_records.append(photo)
             observers.append(observer)
+    # A false plate solution can still pass the match count; its FOV is then far from the rest.
+    fovs = np.array([camera.geometry.fov for camera in fitted_cameras])
+    outliers = {i for i, fov in enumerate(fovs) if abs(fov - np.median(fovs)) > MAX_FOV_DEVIATION_DEG}
+    for i in sorted(outliers):
+        if fitted[i][0] <= figure_count:
+            raise CalibrationError(f"Image {fitted[i][0]}/fov_outlier", f"FOV {fovs[i]:.3f} deg is an outlier")
+        LOGGER.warning("Skipping image %d: FOV %.3f deg is more than %.1f deg from the median %.3f deg",
+                       fitted[i][0], fovs[i], MAX_FOV_DEVIATION_DEG, np.median(fovs))
+        skipped.append(f"Image {fitted[i][0]}: FOV outlier")
+    fitted_cameras = [c for i, c in enumerate(fitted_cameras) if i not in outliers]
+    reports = [r for i, r in enumerate(reports) if i not in outliers]
+    fitted = [f for i, f in enumerate(fitted) if i not in outliers]
     LOGGER.info("Renderer tuned on %d of %d images", len(fitted_cameras), len(records))
 
     fitted_camera_tuple = tuple(fitted_cameras)
+    image_metrics, star_offsets = _image_metrics(input.sky, fitted_camera_tuple, fitted)
     average_camera = _average_cameras(fitted_camera_tuple)
     rendered_photos = tuple(
         Renderer(
@@ -288,4 +388,6 @@ def run(input: Input) -> Output:
         rendered_photos=rendered_photos,
         histograms=_histograms(photos, rendered_photos),
         attitude_noise_std_deg=_attitude_noise(reports),
+        image_metrics=image_metrics,
+        star_offsets=star_offsets,
     )

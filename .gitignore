@@ -13,3 +13,5 @@ results/
 .frames/
 tests/
 results_reference*/
+results_*/
+.frames_*/

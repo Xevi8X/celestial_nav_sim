@@ -1,6 +1,7 @@
 import datetime
 import math
 import warnings
+import dataclasses
 from dataclasses import dataclass, field
 from numbers import Integral, Real
 from typing import (
@@ -20,8 +21,10 @@ import numpy as np
 from PIL import Image
 from scipy.ndimage import binary_dilation, gaussian_filter, label
 from scipy.optimize import least_squares, minimize_scalar
+from scipy.spatial.transform import Rotation as _Rotation
 
 from celestial_nav import LostInSpace
+from celestial_nav.lost_in_space import star_centroids
 from common import ECEF, Observer, Sky
 from .calibration_visualization import CalibrationVisualizer
 from .camera import Camera, ImageFormat
@@ -329,6 +332,7 @@ class Calibrator:
     ROUGH_FOV_STEP = "rough_fov"
     REFINED_FOV_STEP = "refined_fov"
     STAR_PHOTOMETRY_STEP = "star_photometry"
+    _MATCH_OUTLIER_PX = 3.0  # refined-solution pairs farther off are wrong tetra3 matches
     SKY_NOISE_STEP = "sky_noise"
 
     def __init__(
@@ -838,6 +842,96 @@ class Calibrator:
             return int(value)
         return value
 
+    @staticmethod
+    def _refine_solution(
+        solution: LostInSpace.Solution,
+        size: Tuple[int, int],
+        distortion_bounds: Tuple[float, float],
+    ) -> LostInSpace.Solution:
+        """Joint least-squares attitude, FOV and k on the matched stars, in tetra3's camera model.
+
+        tetra3 fits FOV and k with the rotation it estimated from the distorted centroids at the
+        coarse FOV, so with few, one-sided stars the attitude stays biased by up to a few pixels.
+        Its match radius also admits wrong pairs ~10 px off: a robust first pass finds them, and the
+        final fit and the returned matches exclude every pair over `_MATCH_OUTLIER_PX`.
+        """
+        height, width = size
+        centre = np.array([height / 2, width / 2])
+        centroids = np.asarray(solution.matched_centroids, dtype=np.float64)  # (y, x), tetra3 pixels
+        ra, dec = np.radians(np.asarray(solution.matched_stars, dtype=np.float64)[:, :2]).T
+        catalog = np.column_stack((np.cos(ra) * np.cos(dec), np.sin(ra) * np.cos(dec), np.sin(dec)))
+
+        def undistort(points, k):
+            radius = np.linalg.norm(points - centre, axis=1) / (width / 2)
+            return centre + (points - centre) * ((1 - k * radius**2) / (1 - k))[:, None]
+
+        def to_vectors(points, fov_rad):
+            scale = np.tan(fov_rad / 2) / width * 2
+            vectors = np.ones((len(points), 3))
+            vectors[:, 2:0:-1] = (centre - points) * scale
+            return vectors / np.linalg.norm(vectors, axis=1)[:, None]
+
+        def project(rotation, fov_rad, k):
+            camera = rotation.apply(catalog)
+            scale = np.tan(fov_rad / 2) / width * 2
+            undistorted = centre - camera[:, 2:0:-1] / camera[:, :1] / scale
+            r_undistorted = np.linalg.norm(undistorted - centre, axis=1) / (width / 2)
+            r = r_undistorted.copy()
+            for _ in range(20):  # Newton on r (1 - k r^2) / (1 - k) = r_undistorted, as tetra3
+                r -= (r * (1 - k * r**2) / (1 - k) - r_undistorted) / ((1 - 3 * k * r**2) / (1 - k))
+            scale_r = np.where(r_undistorted > 0, r / np.maximum(r_undistorted, 1e-12), 1.0)
+            return centre + (undistorted - centre) * scale_r[:, None]
+
+        fov0 = math.radians(float(solution.fov))
+        k0 = float(np.clip(solution.distortion, *distortion_bounds))
+        initial, _ = _Rotation.align_vectors(to_vectors(undistort(centroids, k0), fov0), catalog)
+
+        def fit(keep, x0, loss):
+            def residual(parameters):
+                rotation = _Rotation.from_rotvec(parameters[:3]) * initial
+                return (project(rotation, parameters[3], parameters[4])[keep] - centroids[keep]).ravel()
+
+            return least_squares(
+                residual,
+                x0=x0,
+                bounds=(
+                    (-np.inf, -np.inf, -np.inf, fov0 * 0.9, distortion_bounds[0]),
+                    (np.inf, np.inf, np.inf, fov0 * 1.1, distortion_bounds[1]),
+                ),
+                x_scale=(1e-3, 1e-3, 1e-3, 1e-3, 1e-2),
+                loss=loss,
+                f_scale=1.0,  # px
+            )
+
+        everything = np.ones(len(centroids), dtype=bool)
+        robust = fit(everything, (0.0, 0.0, 0.0, fov0, k0), "soft_l1")
+        keep = np.linalg.norm(robust.fun.reshape(-1, 2), axis=1) <= Calibrator._MATCH_OUTLIER_PX
+        if np.count_nonzero(keep) < 4:  # too few left to fit 5 parameters: keep tetra3's solution
+            return solution
+        result = fit(keep, robust.x, "linear")
+        centroids, catalog = centroids[keep], catalog[keep]
+        rotation = _Rotation.from_rotvec(result.x[:3]) * initial
+        fov, k = float(result.x[3]), float(result.x[4])
+        matrix = rotation.as_matrix()  # catalog -> camera; ra/dec/roll as tetra3 extracts them
+        sky_vectors = rotation.inv().apply(to_vectors(undistort(centroids, k), fov))
+        angles = 2 * np.arcsin(np.clip(0.5 * np.linalg.norm(sky_vectors - catalog, axis=1), 0, 1))
+        return dataclasses.replace(
+            solution,
+            ra=float(np.degrees(np.arctan2(matrix[0, 1], matrix[0, 0])) % 360),
+            dec=float(np.degrees(np.arctan2(matrix[0, 2], np.linalg.norm(matrix[1:3, 2])))),
+            roll=float(np.degrees(np.arctan2(matrix[1, 2], matrix[2, 2])) % 360),
+            fov=math.degrees(fov),
+            distortion=k,
+            rmse=float(np.degrees(np.sqrt(np.mean(angles**2))) * 3600),
+            matches=int(np.count_nonzero(keep)),
+            matched_centroids=np.asarray(solution.matched_centroids)[keep],
+            matched_stars=np.asarray(solution.matched_stars)[keep],
+            matched_catalog_ids=(
+                None if solution.matched_catalog_ids is None
+                else [value for value, kept in zip(solution.matched_catalog_ids, keep) if kept]
+            ),
+        )
+
     def _validate_refined_solution(
         self,
         camera: Camera,
@@ -921,13 +1015,20 @@ class Calibrator:
                 max_fov,
                 config.refined_star_max_magnitude,
             )
-            solution = solver.solve(
-                context.navigation_image,
+            # The navigator's centroids: tetra3's own extraction matched fewer stars, less precisely.
+            pixels = np.asarray(context.navigation_image, dtype=np.float32)
+            solution = solver.solve_centroids(
+                star_centroids(pixels),
+                pixels.shape,
                 distortion=config.refined_distortion_bounds,
-                solve_timeout_ms=self._solve_timeout_ms(config),
             )
             if solution is None:
                 raise ValueError("could not find a refined plate solution")
+            solution = self._refine_solution(
+                solution,
+                pixels.shape,
+                config.refined_distortion_bounds,
+            )
 
             (
                 rmse_px,
@@ -957,6 +1058,12 @@ class Calibrator:
                 ),
                 rmse_arcsec=float(solution.rmse),
                 rmse_px=rmse_px,
+                # (catalog id, magnitude, x, y) of every matched star, pixel-index coordinates
+                star_positions_px=tuple(
+                    (catalog_id, float(star[2]), float(x) - 0.5, float(y) - 0.5)
+                    for (y, x), star, catalog_id in zip(
+                        matched_centroids, matched_stars, matched_catalog_ids)
+                ),
             )
             return observer, camera
 

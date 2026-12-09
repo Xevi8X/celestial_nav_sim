@@ -10,7 +10,7 @@ from PIL import Image
 from common import Config
 from experiments import frames as frames_module
 from experiments.common import Location
-from experiments.frames import FrameStore, PlannedFrame, binned_readout, frame_attitudes
+from experiments.frames import BINNING, FrameStore, PlannedFrame, binned_readout, frame_attitudes
 from sky_render import Camera, CameraGeometry, CameraImageModel, ImageFormat
 
 
@@ -51,7 +51,7 @@ class FrameStoreTests(unittest.TestCase):
             images = list(store.read("run", self.plan))
             expected = [binned_readout(FakeRenderer(None, self.camera).render(None, f.noise_seed)) for f in self.plan]
             for image, reference in zip(images, expected):
-                self.assertEqual(image.size, (32, 24))  # 2x2-binned 64x48 frame
+                self.assertEqual(image.size, (64 // BINNING, 48 // BINNING))
                 np.testing.assert_array_equal(np.asarray(image), np.asarray(reference))
             with self.assertRaises(ValueError):
                 next(store.read("run", self.plan[:2]))

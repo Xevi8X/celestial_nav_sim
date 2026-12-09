@@ -125,11 +125,15 @@ class AccelerometerCalibration:
         max_condition_number=1e10,
         consecutive_updates=1,
         max_direction_error_deg=None,
+        min_samples=0,
     ):
         self.fit = LinearFit(
             feature_scale=[Config.GRAVITY] * 3 + [1.0],
             max_condition_number=max_condition_number,
         )
+        # The estimate is monitored from k0 on, but the residual noise in the stopping
+        # criterion is unreliable from a few samples: no stop before min_samples.
+        self.min_samples = int(min_samples)
         self.max_condition_number = float(max_condition_number)
         self.matrix_standard_error_limit = float(matrix_standard_error_limit)
         self.bias_standard_error_limit = float(bias_standard_error_limit)
@@ -187,6 +191,7 @@ class AccelerometerCalibration:
             return
         stable = (
             self.initialized
+            and self.fit.count >= self.min_samples
             and self.condition_number <= self.max_condition_number
             and np.all(self.standard_errors[:3] <= self.matrix_standard_error_limit)
             and self.standard_errors[3] <= self.bias_standard_error_limit

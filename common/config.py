@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import numpy as np
@@ -20,3 +21,10 @@ class Config:
     GROUND_BACKGROUND_SCALE = GROUND_BACKGROUND_SCALE
     MAX_EXPOSURE_STEP = 1.0
     MAX_NAVIGATION_ITERATIONS = 10
+    # Plate-solve time limit of the online methods (ms); None = exhaustive, CPU-independent search.
+    PLATE_SOLVE_TIMEOUT_MS = (float(os.environ["CELESTIAL_NAV_SOLVE_TIMEOUT_MS"])
+                              if os.environ.get("CELESTIAL_NAV_SOLVE_TIMEOUT_MS") else None)
+    # Static position: the vehicle stands still, so a longer limit costs only waiting time (ms).
+    POSITION_SOLVE_TIMEOUT_MS = (float(os.environ["CELESTIAL_NAV_POSITION_SOLVE_TIMEOUT_MS"])
+                                 if os.environ.get("CELESTIAL_NAV_POSITION_SOLVE_TIMEOUT_MS")
+                                 else PLATE_SOLVE_TIMEOUT_MS)

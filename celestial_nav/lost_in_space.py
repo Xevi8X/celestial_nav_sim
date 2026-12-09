@@ -5,6 +5,7 @@ from pathlib import Path
 from shutil import copy2
 from typing import Any, Optional
 import cv2
+import time
 import numpy as np
 import tetra3
 
@@ -105,8 +106,12 @@ class LostInSpace:
         size: tuple[int, int],
         distortion=(-0.5, 0.5),
         pattern_checking_stars = 30,
+        solve_timeout_ms: Optional[float] = None,
     ) -> Optional[Solution]:
-        """Solve from (y, x) centroids sorted by brightness, in an image of size (height, width)."""
+        """Solve from (y, x) centroids sorted by brightness, in an image of size (height, width).
+
+        `solve_timeout_ms` bounds the whole search (all attempts); None searches exhaustively.
+        """
         _validate_pattern_checking_stars(pattern_checking_stars)
         # tetra3 builds patterns from the first stars in the list and matches all of them.
         # A bright non-catalogue spot (a planet) among the first stalls the search for ~1 s:
@@ -115,18 +120,24 @@ class LostInSpace:
         centroids = np.asarray(centroids)
         attempts = [(skip, min(_QUICK_PATTERN_STARS, pattern_checking_stars)) for skip in range(_MAX_SKIPPED_SPOTS + 1)]
         attempts.append((0, pattern_checking_stars))
+        deadline = None if solve_timeout_ms is None else time.perf_counter() + solve_timeout_ms / 1e3
+        def remaining():  # tetra3 limit for the next call: the time left until the deadline
+            return {} if deadline is None else {"solve_timeout": (deadline - time.perf_counter()) * 1e3}
+
         for skip, depth in attempts:
+            if deadline is not None and time.perf_counter() >= deadline:
+                return None
             subset = np.concatenate((centroids[skip:], centroids[:skip]))
             solution = self._two_step(
-                lambda **kw: self._t3.solve_from_centroids(subset, size, **kw),
-                distortion, depth,
+                lambda **kw: self._t3.solve_from_centroids(subset, size, **remaining(), **kw),
+                distortion, depth, deadline,
             )
             if solution is not None:
                 return solution
         return None
 
     @staticmethod
-    def _two_step(solve, distortion, pattern_checking_stars) -> Optional[Solution]:
+    def _two_step(solve, distortion, pattern_checking_stars, deadline=None) -> Optional[Solution]:
         solve_options = {
             "distortion": distortion,
             "pattern_checking_stars": pattern_checking_stars,
@@ -134,8 +145,15 @@ class LostInSpace:
         }
         res = solve(**solve_options)
 
+        # A solution not refined within the time limit is discarded, like a timeout: the
+        # unrefined attitude can be off by a few arcminutes.
         if res and res.get("RA") is not None:
+            if deadline is not None and time.perf_counter() >= deadline:
+                return None
             refined = solve(fov_estimate=res["FOV"], **solve_options)
+            if deadline is not None and time.perf_counter() >= deadline and not (
+                    refined and refined.get("RA") is not None):
+                return None
             # Solutions over 1 deg apart are different patterns: one of them is a
             # false match, so keep the one with the lower false-match probability.
             if refined and refined.get("RA") is not None and (

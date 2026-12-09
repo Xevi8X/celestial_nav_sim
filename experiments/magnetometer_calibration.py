@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from celestial_nav import Navigator
-from common import Sky
+from common import Config, Sky
 from imu import (
     EllipsoidCalibration,
     Magnetometer,
@@ -271,10 +271,16 @@ def _run_seed(input: Input, repetition, location: Location, procedure: str) -> i
                 location.observation_time.isoformat(), procedure)
 
 
+def _solve_timeout() -> dict:
+    timeout = Config.PLATE_SOLVE_TIMEOUT_MS
+    return {} if timeout is None else {"solve_timeout_ms": timeout}
+
+
 def navigator_options(input: Input) -> dict:
     fov = input.camera.geometry.fov
     return {"fov_range": (max(1, round(fov) - 2), min(179, round(fov) + 2)),
-            "distortion": input.camera.geometry.distortion}
+            "distortion": input.camera.geometry.distortion,
+            **_solve_timeout()}
 
 
 def plan(input: Input) -> dict[str, tuple[PlannedFrame, ...]]:

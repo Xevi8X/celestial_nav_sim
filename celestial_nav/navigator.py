@@ -16,10 +16,14 @@ class Navigator:
         star_max_magnitude=7,
         pattern_checking_stars: Optional[int] = None,
         distortion: float = 0.0,
+        solve_timeout_ms: Optional[float] = None,
     ):
         self.sky = sky
         # Calibrated radial distortion k of the lens (tetra3 model), fixed in the plate solve.
         self._distortion = float(distortion)
+        if solve_timeout_ms is not None and not solve_timeout_ms > 0:
+            raise ValueError("solve_timeout_ms must be positive or None")
+        self._solve_timeout_ms = solve_timeout_ms  # None: exhaustive, CPU-independent search
         if not -1 < self._distortion < 1:
             raise ValueError("distortion must be in (-1, 1)")
         self._pattern_checking_stars = _validate_pattern_checking_stars(
@@ -47,7 +51,12 @@ class Navigator:
         pixels_done = _time.perf_counter()
         centroids = star_centroids(pixels)
         detect_done = _time.perf_counter()
+        if getattr(self, "_solve_timeout_ms", None) is not None:
+            # the limit covers the whole frame, star detection included
+            left_ms = self._solve_timeout_ms - (detect_done - tic) * 1e3
+            solve_options["solve_timeout_ms"] = max(left_ms, 1e-3)
         solution = self._lis.solve_centroids(centroids, pixels.shape, **solve_options)
+        self.last_solution = solution
         self.last_timings = {  # per-step benchmark of the latest solve, in ms
             "pixels_ms": (pixels_done - tic) * 1e3,
             "detect_ms": (detect_done - pixels_done) * 1e3,

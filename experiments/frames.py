@@ -20,6 +20,7 @@ import logging
 import os
 import re
 import subprocess
+import time
 from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
@@ -46,7 +47,8 @@ _CSV_FIELDS = (
     "time_utc", "roll_deg", "pitch_deg", "yaw_deg", "noise_seed",
 )
 _FFMPEG = "ffmpeg"
-BINNING = 2  # simulated 2x2 binned readout (IMX477 2028x1520 mode)
+_FRAME_PERIOD_S = 0.2  # videos are written at 5 frames/s ("-r 5")
+BINNING = 1  # frames are rendered at the 2028x1520 superpixel size already
 
 
 def binned_readout(image: Image.Image) -> Image.Image:
@@ -146,6 +148,26 @@ def _solution_key(options: Mapping) -> str:
     return json.dumps({"navigator": options, "solver": _solver_fingerprint()}, sort_keys=True)
 
 
+_THERMAL = Path("/sys/class/thermal/thermal_zone0/temp")
+cooled_s = 0.0  # total cool-down wait, excluded from benchmark times
+
+
+def _cool_down() -> None:
+    """Between timed frames, wait while the CPU is above CELESTIAL_NAV_COOL_C (unset: never).
+
+    shortcut: passive-cooled test unit only, drop once the companion computer has a fan.
+    """
+    limit = os.environ.get("CELESTIAL_NAV_COOL_C")
+    if limit is None or not _THERMAL.exists():
+        return
+    global cooled_s
+    if int(_THERMAL.read_text()) / 1000 > float(limit):
+        start = time.perf_counter()
+        while int(_THERMAL.read_text()) / 1000 > float(limit) - 5:
+            time.sleep(1)
+        cooled_s += time.perf_counter() - start
+
+
 def _solve_run(args) -> str:
     """Worker: plate-solve every frame of one run into <name>.solved.npz."""
     directory, camera, camera_to_body, magnitude_limit, name, frames, options = args
@@ -154,6 +176,7 @@ def _solve_run(args) -> str:
     attitudes = np.full((len(frames), 3, 3), np.nan)
     timings = []
     for index, (frame, (image, read_ms)) in enumerate(zip(frames, timed(store.read(name, frames)))):
+        _cool_down()
         attitude = solve_body_attitude(navigator, store.camera_to_body, frame.location, frame.timestamp, image)
         if attitude is not None:
             attitudes[index] = attitude
@@ -310,6 +333,39 @@ class FrameStore:
             decoder.wait()
 
 
+    def read_selected(self, name: str, frames: Sequence[PlannedFrame], indices) -> Iterator[tuple[int, Image.Image]]:
+        """(index, image) for the given frame indices only, in increasing order.
+
+        A stream copy drops the other packets before anything is decoded (every frame is a keyframe),
+        so only the selected frames cost decoding time.
+        """
+        if not self._run_matches(name, frames):
+            raise ValueError(f"frames of run {name} do not match the plan; re-render")
+        indices = sorted(set(int(index) for index in indices))
+        if not indices:
+            return
+        width, height = self.camera.geometry.width // BINNING, self.camera.geometry.height // BINNING
+        size = width * height * 2
+        keep = "+".join(f"eq(n\\,{index})" for index in indices)
+        selector = subprocess.Popen(
+            [_FFMPEG, "-loglevel", "error", "-i", str(self.directory / f"{name}.mkv"), "-c", "copy",
+             "-bsf:v", f"noise=drop=not({keep})", "-f", "matroska", "-"], stdout=subprocess.PIPE)
+        decoder = subprocess.Popen(
+            [_FFMPEG, "-loglevel", "error", "-i", "-", "-fps_mode", "passthrough",
+             "-f", "rawvideo", "-pix_fmt", "gray16le", "-"], stdin=selector.stdout, stdout=subprocess.PIPE)
+        selector.stdout.close()
+        try:
+            for index in indices:
+                data = decoder.stdout.read(size)
+                if len(data) != size:
+                    raise RuntimeError(f"{name}.mkv: frame {index} missing")
+                yield index, Image.fromarray(np.frombuffer(data, "<u2").reshape(height, width).copy())
+        finally:
+            for process in (decoder, selector):
+                process.kill()
+                process.wait()
+
+
 def frame_images(store: FrameStore | None, renderer, name: str, frames: Sequence[PlannedFrame], camera_to_body):
     """Images for a planned run: read from the store, or rendered on the fly without one."""
     if store is not None:
@@ -336,6 +392,7 @@ def frame_attitudes(store: FrameStore | None, renderer, navigator, options: Mapp
     images = frame_images(store, renderer, name, frames, camera_to_body)
     try:
         for frame, (image, read_ms) in zip(frames, timed(images)):
+            _cool_down()
             attitude = solve_body_attitude(navigator, camera_to_body, frame.location, frame.timestamp, image)
             timings = getattr(navigator, "last_timings", None)
             yield attitude, {"read_ms": read_ms, **(timings if isinstance(timings, dict) else {})}

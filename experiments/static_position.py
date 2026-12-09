@@ -10,7 +10,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from celestial_nav import Navigator
-from common import ECEF, Sky, geodetic_from_zenith, gravity_ned
+from common import Config, ECEF, Sky, geodetic_from_zenith, gravity_ned
 from imu import Accelerometer, AccelerometerParameters
 from sky_render import Camera, Renderer
 
@@ -173,11 +173,17 @@ def _direction_name(azimuth: float) -> str:
     return _CARDINAL_DIRECTION_NAMES.get(float(azimuth), f"{float(azimuth):g} deg")
 
 
+def _solve_timeout() -> dict:
+    timeout = Config.POSITION_SOLVE_TIMEOUT_MS
+    return {} if timeout is None else {"solve_timeout_ms": timeout}
+
+
 def navigator_options(input: Input) -> dict:
     fov = input.camera.geometry.fov
     return {"fov_range": (max(1, round(fov) - 2), min(179, round(fov) + 2)),
             "pattern_checking_stars": _PATTERN_CHECKING_STARS,
-            "distortion": input.camera.geometry.distortion}
+            "distortion": input.camera.geometry.distortion,
+            **_solve_timeout()}
 
 
 def plan(input: Input) -> dict[str, tuple[PlannedFrame, ...]]:

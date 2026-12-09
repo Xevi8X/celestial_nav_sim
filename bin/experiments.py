@@ -302,7 +302,8 @@ def _run_monte_carlo(repetitions: int) -> dict[int, dict[str, object]]:
     sky = Sky(magnitude_limit=7)
     _prepared_frames(camera, sky, *_experiment_inputs(camera, sky, _scenario()))
     LOGGER.info("Monte Carlo: %d seasons x %d draws, one process per season", len(_SEASON_MONTHS), repetitions)
-    with ProcessPoolExecutor(max_workers=len(_SEASON_MONTHS)) as pool:
+    workers = int(os.environ.get("CELESTIAL_NAV_MC_WORKERS", len(_SEASON_MONTHS)))  # 1: seasons in sequence (companion-computer timing)
+    with ProcessPoolExecutor(max_workers=workers) as pool:
         return dict(pool.map(_monte_carlo_season, [(month, repetitions, camera) for month in _SEASON_MONTHS]))
 
 

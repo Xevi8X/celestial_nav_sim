@@ -20,7 +20,18 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
+from matplotlib.transforms import Bbox
+import matplotlib
+
+# One font size for every text element, so that all figures print with equal text height
+# when they are placed in the article at a common scale.
+FONT_PT = 9
+_CAMERA_FRAME_PERIOD_S = 0.2  # 5 frames per second
+matplotlib.rcParams.update({key: FONT_PT for key in (
+    "font.size", "axes.titlesize", "axes.labelsize", "xtick.labelsize", "ytick.labelsize",
+    "legend.fontsize", "legend.title_fontsize", "figure.titlesize", "figure.labelsize")})
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 
@@ -295,24 +306,64 @@ def _mean(rows: Iterable[Mapping[str, Any]], field: str) -> float:
     return float(np.mean(values)) if values else math.nan
 
 
+def _centered_bbox(figure: Figure, pad_in: float = 0.1):
+    """Centre the plot area over the figure legend and return a crop symmetric about it.
+
+    The y-axis label shifts the axes right of the legend, which is centred on the figure:
+    the layout is narrowed from the right until both centres meet, and the saved image gets
+    the matching right padding. Figures without a figure-level legend are cropped tightly.
+    """
+
+    if not figure.legends or figure.get_layout_engine() is None:
+        return "tight"
+    FigureCanvasAgg(figure)
+    for _ in range(30):
+        figure.canvas.draw()
+        renderer = figure.canvas.get_renderer()
+        boxes = [axis.get_window_extent(renderer) for axis in figure.axes if axis.get_visible()]
+        legend = figure.legends[0].get_window_extent(renderer)
+        span = max(b.x1 for b in boxes) - min(b.x0 for b in boxes)
+        offset = ((min(b.x0 for b in boxes) + max(b.x1 for b in boxes)) - (legend.x0 + legend.x1)) / 2
+        if abs(offset) >= 0.5:  # centre the plot over the legend: narrow the layout from the right
+            rect = figure.get_layout_engine().get()["rect"]
+            figure.get_layout_engine().set(rect=(rect[0], rect[1], rect[2] - 2 * offset / figure.bbox.width, rect[3]))
+            continue
+        if span >= legend.width:
+            break
+        if figure.legends[0]._ncols > 1:  # plot at least as wide as the legend: fewer columns first,
+            figure.legends[0].set_ncols(figure.legends[0]._ncols - 1)
+            continue
+        width, height = figure.get_size_inches()  # then a larger figure, same proportions and fonts
+        factor = 1 + (legend.width - span) / figure.bbox.width + 0.01
+        figure.set_size_inches(width * factor, height * factor)
+    figure.canvas.draw()
+    renderer = figure.canvas.get_renderer()
+    tight = figure.get_tightbbox(renderer)
+    legend = figure.legends[0].get_window_extent(renderer)
+    centre = (legend.x0 + legend.x1) / 2 / figure.dpi
+    half = max(centre - tight.x0, tight.x1 - centre) + pad_in
+    return Bbox.from_extents(centre - half, tight.y0 - pad_in, centre + half, tight.y1 + pad_in)
+
+
 def _save_vector_eps(figure: Figure, path: str | Path) -> Path:
     """Save paired EPS/PNG figures and normalize EPS wall-clock metadata."""
 
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
     png_destination = destination.with_suffix(".png")
+    bbox = _centered_bbox(figure)
     figure.savefig(
         png_destination,
         format="png",
         dpi=300,
-        bbox_inches="tight",
+        bbox_inches=bbox,
         metadata={"Software": "celestial_nav_sim"},
     )
     buffer = io.BytesIO()
     figure.savefig(
         buffer,
         format="eps",
-        bbox_inches="tight",
+        bbox_inches=bbox,
         metadata={"Creator": "celestial_nav_sim"},
     )
     content = buffer.getvalue().decode("latin-1")
@@ -394,18 +445,20 @@ def plot_renderer_histograms(
     )
     image_ids = _ordered_unique(row[image_field] for row in rows)
     series = _ordered_unique(row[series_field] for row in rows)
+    # one column, panels stacked vertically (single-column figure)
     figure = Figure(
-        figsize=(9.0, 2.8),
+        figsize=(3.5, 6.2),  # same size as the other single-column figures (equal fonts in print)
         constrained_layout=True,
     )
     axes = np.asarray(
         figure.subplots(
-            1,
             len(image_ids),
+            1,
             squeeze=False,
+            sharex=True,
             sharey=True,
         )
-    )[0, :]
+    )[:, 0]
     for axis, image_id, custom_name in zip(axes, image_ids, custom_names):
         axis.set_xlim(3000, 5000)
         for series_index, series_name in enumerate(series):
@@ -427,8 +480,8 @@ def plot_renderer_histograms(
                     ],
                 )
         axis.set_title(str(custom_name))
-        axis.set_xlabel("Pixel intensity")
         _add_grid(axis)
+    axes[-1].set_xlabel("Pixel intensity")
     figure.supylabel("Pixel fraction")
     _legend_below(figure, axes[0])
     return _save_vector_eps(figure, path)
@@ -500,7 +553,7 @@ def plot_accelerometer_results(
             )
         axis.set_ylabel(label)
         axis.set_xticks(x_values, [str(location) for location in locations])
-        axis.tick_params(axis="x", labelrotation=20, labelsize=8)
+        axis.tick_params(axis="x", labelrotation=20)
         _add_grid(axis)
     for axis in axes[len(metrics):]:
         axis.set_visible(False)
@@ -579,9 +632,10 @@ def plot_accelerometer_convergence(
             if variant[0] is not None:
                 last = selected[-1]
                 samples = f"{int(last[sample_field])}" if stop is not None else "–"
-                seconds = f"{last['elapsed_s']:.0f} s" if stop is not None and "elapsed_s" in last else "–"
+                # acquisition time of the accepted samples at the camera rate, as quoted in the article
+                seconds = f"{int(last[sample_field]) * _CAMERA_FRAME_PERIOD_S:.0f} s" if stop is not None else "–"
                 pitch = f"{variant[1]:g}–{variant[2]:g}°"
-                label_text = f"{pitch:>7}  {f'±{variant[0]:g}°':>5}  {samples:>12}  {seconds:>6}"
+                label_text = f"{pitch:>7}  {f'±{variant[0]:g}°':>5}  {samples:>7}  {seconds:>6}"
             axis.plot(
                 [float(row[sample_field]) for row in selected],
                 [float(row[field]) for row in selected],
@@ -598,10 +652,10 @@ def plot_accelerometer_convergence(
     axes[-1].set_xlabel("Accepted samples")
     if variants[0][0] is not None:
         # one column laid out as a table: fixed-width font, header as the title
-        header = f"{'Pitch':>7}  {'Roll':>5}  {'Samples used':>12}  {'Time':>6}"
+        header = f"{'Pitch':>7}  {'Roll':>5}  {'Samples':>7}  {'Time':>6}"
         figure.legend(*axes[0].get_legend_handles_labels(), loc="outside lower center", ncols=1,
-                      prop={"family": "monospace", "size": 9}, handlelength=2.0, alignment="right",
-                      title=header, title_fontproperties={"family": "monospace", "size": 9})
+                      prop={"family": "monospace", "size": FONT_PT}, handlelength=2.0, alignment="right",
+                      title=header, title_fontproperties={"family": "monospace", "size": FONT_PT})
     return _save_vector_eps(figure, path)
 
 
@@ -702,13 +756,13 @@ def plot_magnetometer_results(
                     textcoords="offset points",
                     ha="center",
                     va="bottom",
-                    fontsize=10,
+                    fontsize=FONT_PT,
                     annotation_clip=False,
                 )
     axis.set_ylabel("Mean heading error (deg)")
     axis.set_ylim(0, maximum_display_error)
     axis.set_xticks(x_values, [str(location) for location in locations])
-    axis.tick_params(axis="x", labelrotation=20, labelsize=8)
+    axis.tick_params(axis="x", labelrotation=20)
     _add_grid(axis)
     _legend_below(figure, axis)
     return _save_vector_eps(figure, path)
@@ -782,7 +836,7 @@ def plot_magnetometer_parameter_errors(
         x_values,
         [str(location) for location in locations],
     )
-    axes[-1].tick_params(axis="x", labelrotation=20, labelsize=8)
+    axes[-1].tick_params(axis="x", labelrotation=20)
     return _save_vector_eps(figure, path)
 
 
@@ -827,7 +881,7 @@ def plot_position_results(
         axis.set_title(title)
         axis.set_ylabel("Position error (m)")
         axis.set_xticks(x_values, [str(location) for location in locations])
-        axis.tick_params(axis="x", labelrotation=20, labelsize=8)
+        axis.tick_params(axis="x", labelrotation=20)
         axis.set_ylim(bottom=0)
         _add_grid(axis)
     return _save_vector_eps(figure, path)

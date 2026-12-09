@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import functools
 from collections import defaultdict
 from collections.abc import Mapping
 from pathlib import Path
@@ -14,6 +16,7 @@ from imu import AccelerometerParameters, MagnetometerParameters
 
 from .common import assembly_rotation
 from .reporting import (
+    FONT_PT,
     _HATCHES,
     _add_grid,
     _legend_below,
@@ -24,7 +27,24 @@ from .reporting import (
 )
 
 
-__all__ = ["draw_sensor_parameters", "plot_monte_carlo", "report_monte_carlo", "summarize"]
+__all__ = ["draw_sensor_parameters", "plot_monte_carlo", "report_monte_carlo", "successful", "summarize"]
+
+# A one-turn calibration fails when its plate-solved headings lie within one half of the turn
+# (largest gap between them >= this angle): the horizontal offset is then poorly observable.
+MAX_ONE_TURN_GAP_DEG = 180.0
+FRAMES_DIRECTORY = Path(__file__).resolve().parents[1] / ".frames"
+
+
+@functools.cache
+def one_turn_gap_deg(location: str, month: int) -> float:
+    """Largest heading gap between the solved frames of the night's one-turn run (frame store)."""
+    pattern = f"magnetometer_{location.replace(' ', '-')}_????{month:02d}??_One-constrained-turn"
+    (plan,) = FRAMES_DIRECTORY.glob(pattern + ".csv")
+    attitudes = np.load(plan.with_suffix(".solved.npz"), allow_pickle=True)["attitudes"]
+    with plan.open() as table:
+        yaw = sorted(float(row["yaw_deg"]) % 360 for row, attitude in zip(csv.DictReader(table), attitudes)
+                     if np.isfinite(attitude).all())
+    return float(np.max(np.diff(yaw + [yaw[0] + 360]))) if yaw else 360.0
 
 # Normal draws (sigma = half the limit) clipped to the allowed ranges. Accelerometer:
 # misalignment up to 3 deg per axis, scale up to 5 %, bias magnitude up to 0.2 m/s^2,
@@ -108,7 +128,7 @@ def _distribution_bars(axis, groups, offsets, width, hatch, color="C0", label=No
         axis.hlines(median, offset - width / 2, offset + width / 2, color="black", linewidth=1.6, zorder=3)
         if top is not None and x.max() > top:
             axis.annotate(f"{x.max():.0f}" if x.max() >= 100 else f"{x.max():.3g}", xy=(offset, top), xytext=(offset, top * 0.86), ha="center",
-                          va="center", fontsize=8, bbox={"facecolor": "white", "edgecolor": "none", "pad": 1.0},
+                          va="center", fontsize=FONT_PT, bbox={"facecolor": "white", "edgecolor": "none", "pad": 1.0},
                           arrowprops={"arrowstyle": "->", "color": "black", "linewidth": 1.0}, zorder=4)
         else:
             axis.scatter([offset], [x.max()], marker="o", s=12, facecolors="none", edgecolors="black",
@@ -137,8 +157,17 @@ def _legend_entries(axis, arrow=False):
                      label="Maximum")
 
 
+def successful(row, month: int) -> bool:
+    """Trial counted in the article statistics: a failed procedure would be repeated in practice."""
+    if "four_pose_error_m" in row:  # static position: all four directions reached the target
+        return row["status"] == "complete"
+    if row.get("procedure") == "One constrained turn":
+        return one_turn_gap_deg(row["location"], month) < MAX_ONE_TURN_GAP_DEG
+    return True
+
+
 def _rows(seasons, key):
-    return [row for outputs in seasons.values() for row in outputs[key].results]
+    return [row for month, outputs in seasons.items() for row in outputs[key].results if successful(row, month)]
 
 
 def _locations(rows):
@@ -164,7 +193,7 @@ def plot_monte_carlo(seasons: Mapping[int, Mapping[str, object]], destination: P
         _distribution_bars(axis, groups, np.arange(len(locations)), 0.7, "...", top=top)
         axis.set_ylabel(label)
         axis.set_xticks(np.arange(len(locations)), locations)
-        axis.tick_params(axis="x", labelrotation=20, labelsize=8)
+        axis.tick_params(axis="x", labelrotation=20)
         _add_grid(axis)
     _legend_entries(axes[0], arrow=True)
     figure.legend(*axes[0].get_legend_handles_labels(), loc="outside lower center", ncols=2)
@@ -201,13 +230,13 @@ def plot_monte_carlo(seasons: Mapping[int, Mapping[str, object]], destination: P
                   and row["procedure"] in uncalibrated and row["heading_error_deg"] is not None]
         if values:
             axis.annotate(f"{np.mean(values):.1f}°", xy=(position, top), xytext=(position, top * 0.86),
-                          ha="center", va="center", fontsize=8, bbox={"facecolor": "white", "edgecolor": "none", "pad": 1.0},
+                          ha="center", va="center", fontsize=FONT_PT, bbox={"facecolor": "white", "edgecolor": "none", "pad": 1.0},
                           arrowprops={"arrowstyle": "->", "color": "C0", "linewidth": 1.0})
     if uncalibrated:
         axis.plot([], [], color="C0", marker=r"$\uparrow$", linestyle="none", label="Uncalibrated mean")
     axis.set_ylabel("Mean heading error (deg)")
     axis.set_xticks(np.arange(len(locations)), locations)
-    axis.tick_params(axis="x", labelrotation=20, labelsize=8)
+    axis.tick_params(axis="x", labelrotation=20)
     _add_grid(axis)
     _legend_entries(axis)
     handles, labels = axis.get_legend_handles_labels()
@@ -215,12 +244,13 @@ def plot_monte_carlo(seasons: Mapping[int, Mapping[str, object]], destination: P
     rank = {label: index for index, label in enumerate(wanted)}
     pairs = sorted(zip(handles, labels), key=lambda pair: rank.get(pair[1].replace(" (single run)", ""), len(rank)))
     handles, labels = [h for h, _ in pairs], [l for _, l in pairs]
-    columns = len(calibrated)
-    # Legend fills column by column: interleave so the bars form the first row and the markers the second.
-    order = [index for column in range(columns) for index in (column, column + columns) if index < len(handles)]
-    order += [index for index in range(len(handles)) if index not in order]
+    columns = 2  # narrow enough for the legend to fit under the single-column plot
+    # Legend fills column by column: reorder so that it reads row by row in the ranked order.
+    legend_rows = -(-len(handles) // columns)
+    order = [row * columns + column for column in range(columns) for row in range(legend_rows)
+             if row * columns + column < len(handles)]
     figure.legend([handles[i] for i in order], [labels[i] for i in order], loc="outside lower center",
-                  ncols=columns, fontsize=8)
+                  ncols=columns, fontsize=FONT_PT)
     paths.append(_save_vector_eps(figure, destination / "magnetometer_heading_monte_carlo.eps"))
 
     # Complete pattern only: one-turn parameters are a local model and are not compared with the truth.
@@ -236,9 +266,9 @@ def plot_monte_carlo(seasons: Mapping[int, Mapping[str, object]], destination: P
         axis.set_ylim(bottom=0)
         _add_grid(axis)
     _legend_entries(axes[0])
-    figure.legend(*axes[0].get_legend_handles_labels(), loc="outside lower center", ncols=2, fontsize=8)
+    figure.legend(*axes[0].get_legend_handles_labels(), loc="outside lower center", ncols=2, fontsize=FONT_PT)
     axes[-1].set_xticks(np.arange(len(locations)), locations)
-    axes[-1].tick_params(axis="x", labelrotation=20, labelsize=8)
+    axes[-1].tick_params(axis="x", labelrotation=20)
     paths.append(_save_vector_eps(figure, destination / "magnetometer_parameters_monte_carlo.eps"))
 
     rows = _rows(seasons, "position")
@@ -253,7 +283,7 @@ def plot_monte_carlo(seasons: Mapping[int, Mapping[str, object]], destination: P
         axis.set_title(title)
         axis.set_ylabel("Position error (km)")
         axis.set_xticks(np.arange(len(locations)), locations)
-        axis.tick_params(axis="x", labelrotation=20, labelsize=8)
+        axis.tick_params(axis="x", labelrotation=20)
         _add_grid(axis)
     _legend_entries(axes[1], arrow=True)
     _legend_below(figure, axes[1])
